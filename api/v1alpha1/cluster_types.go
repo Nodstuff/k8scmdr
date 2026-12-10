@@ -359,7 +359,7 @@ type GatewaySpec struct {
 
 // PortusSpec configures the Portus gateway.
 type PortusSpec struct {
-	// Version of the chart, such as 0.6.0. Empty: the version this
+	// Version of the chart, such as 0.6.1. Empty: the version this
 	// k8scmdr pins.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`

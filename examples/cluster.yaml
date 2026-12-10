@@ -29,7 +29,7 @@ spec:
   # the versions apply to whichever the cluster gets.
   # gateway:
   #   implementation: portus   # or envoy
-  #   portus: { version: 0.6.0 }
+  #   portus: { version: 0.6.1 }
   #   envoy: { version: 1.10.0 }
   #   api: { version: v1.7.0, channel: experimental }
   #
