@@ -14,6 +14,25 @@ export KUBEBUILDER_ASSETS=$(go run sigs.k8s.io/controller-runtime/tools/setup-en
 go test ./internal/platform -run Ownership
 ```
 
+## CI and releases
+
+Every push to `main` and every pull request runs `.github/workflows/ci.yml`:
+
+- **test:** generated files are current, `go vet`, `go test -race` with
+  the envtest policy test and `terraform validate` switched on, and
+  `make build`.
+- **lint:** golangci-lint (`.golangci.yml`), `terraform fmt`, `helm lint`
+  on every chart, and `goreleaser check`.
+
+Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`.
+GoReleaser (`.goreleaser.yaml`) builds the reaper, then k8scmdr for macOS
+and Linux on arm64 and amd64, with the tag as `k8scmdr version`, and
+publishes the archives and checksums as a GitHub release.
+
+```sh
+git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
+```
+
 ## Layout
 
 | Path | What |

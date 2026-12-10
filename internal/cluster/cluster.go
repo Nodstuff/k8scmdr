@@ -442,11 +442,6 @@ func setReady(c *v1alpha1.Cluster, status metav1.ConditionStatus, reason, msg st
 	})
 }
 
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
-
 func (m *Manager) log() io.Writer {
 	if m.Log == nil {
 		return io.Discard

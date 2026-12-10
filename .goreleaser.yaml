@@ -1,0 +1,30 @@
+version: 2
+
+before:
+  hooks:
+    # k8scmdr carries the in-cluster reaper (linux/arm64) and installs it.
+    - make reaper
+
+builds:
+  - id: k8scmdr
+    main: ./cmd/k8scmdr
+    binary: k8scmdr
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux]
+    goarch: [arm64, amd64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files: [README.md, docs/*.md]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^ci:"]

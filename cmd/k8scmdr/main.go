@@ -89,7 +89,7 @@ func newValidate() *cobra.Command {
 // validateFile prints one line per valid document and the errors for each
 // invalid one, and reports whether the whole file is valid.
 func validateFile(stdout, stderr io.Writer, stdin io.Reader, name string) bool {
-	var r io.Reader = stdin
+	r := stdin
 	if name != "-" {
 		f, err := os.Open(name)
 		if err != nil {

@@ -271,9 +271,10 @@ func serveTCP(ctx context.Context, ln net.Listener, f *kube.Forwarder, log io.Wr
 func pipe(a, b net.Conn) {
 	done := make(chan struct{}, 2)
 	cp := func(dst, src net.Conn) {
-		io.Copy(dst, src)
+		// Either side closing ends the copy; there is no one to report to.
+		_, _ = io.Copy(dst, src)
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			cw.CloseWrite()
+			_ = cw.CloseWrite()
 		}
 		done <- struct{}{}
 	}

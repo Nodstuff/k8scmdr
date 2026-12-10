@@ -69,6 +69,15 @@ $ k8scmdr up --project myapp --source . --name pr-1234 --ttl 4h
 
 ## Install
 
+From a release, for macOS or Linux on arm64 or amd64:
+
+```sh
+gh release download -R Nodstuff/k8scmdr -p "*$(uname -s | tr A-Z a-z)_$(uname -m | sed s/x86_64/amd64/ | sed s/aarch64/arm64/).tar.gz"
+tar xzf k8scmdr_*.tar.gz k8scmdr && sudo mv k8scmdr /usr/local/bin/
+```
+
+Or from source:
+
 ```sh
 git clone https://github.com/Nodstuff/k8scmdr && cd k8scmdr
 make build                 # builds the in-cluster reaper too

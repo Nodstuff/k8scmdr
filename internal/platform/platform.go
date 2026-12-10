@@ -309,7 +309,7 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 		}
 		if v := o.Gateway.APIVersion; v != "" {
 			if err := f.applyGatewayAPI(ctx, kubeconfig, v, o.Gateway.APIChannel); err != nil {
-				return fmt.Errorf("Gateway API %s %s: %w", v, o.Gateway.APIChannel, err)
+				return fmt.Errorf("the Gateway API %s %s CRDs: %w", v, o.Gateway.APIChannel, err)
 			}
 		}
 	}

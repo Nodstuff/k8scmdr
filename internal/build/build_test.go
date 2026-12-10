@@ -14,8 +14,8 @@ func TestPrefixedConcurrent(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			for range 200 {
-				w.Write([]byte("partial "))
-				w.Write([]byte("line\n"))
+				_, _ = w.Write([]byte("partial "))
+				_, _ = w.Write([]byte("line\n"))
 			}
 		})
 	}

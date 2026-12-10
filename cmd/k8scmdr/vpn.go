@@ -373,7 +373,7 @@ func newVPNCheck() *cobra.Command {
 			srv, _ := s.ServerAddress()
 			name := defaultPeerName()
 			peers, _, err := s.Peers(ctx)
-			var me error = fmt.Errorf("no peer %s", name)
+			me := fmt.Errorf("no peer %s", name)
 			if err != nil {
 				me = err
 			}
