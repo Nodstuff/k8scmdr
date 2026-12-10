@@ -185,11 +185,8 @@ func (g GatewayOptions) aiValues() map[string]any {
 	}
 	ledger := map[string]any{}
 	if w := g.AI.Webhook; w != nil {
-		key := w.SecretKey
-		if key == "" {
-			key = "secret"
-		}
-		ledger["webhook"] = map[string]any{"url": w.URL, "secretName": w.SecretName, "secretKey": key}
+		name, key := webhookSecret(w)
+		ledger["webhook"] = map[string]any{"url": w.URL, "secretName": name, "secretKey": key}
 	}
 	issuers := g.AI.JWTIssuers
 	if issuers == nil {

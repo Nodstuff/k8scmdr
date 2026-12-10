@@ -289,7 +289,9 @@ spec:
                             description: |-
                               LedgerClients are the namespaces whose pods may reach the ledger's
                               HTTP API: usage reads and API key administration. A NetworkPolicy
-                              admits only these, Portus's own pods and the data planes.
+                              admits only these, Portus's own pods and the data planes, and
+                              k8scmdr copies the ledger's admin token (portus-gateway-ledger-admin,
+                              key token) and the webhook's Secret into each of them.
                             items:
                               type: string
                             type: array
@@ -299,14 +301,16 @@ spec:
                               cluster. Off when absent.
                             properties:
                               secretKey:
-                                default: secret
-                                description: SecretKey is the key in that Secret.
+                                description: 'SecretKey is the key in SecretName''s
+                                  Secret. Default: secret.'
                                 type: string
                               secretName:
                                 description: |-
-                                  SecretName is the Secret in portus-system that holds the HMAC key.
-                                  Create it before `cluster up`; the ledger does not start without it.
-                                minLength: 1
+                                  SecretName is a Secret in portus-system that holds the HMAC key, for
+                                  a key you manage: create it before `cluster up`, as the ledger does
+                                  not start without it. Empty: k8scmdr generates one,
+                                  k8scmdr-ledger-webhook (key secret), and copies it to the
+                                  ledgerClients namespaces.
                                 type: string
                               url:
                                 description: URL receives the events, such as an in-cluster
@@ -314,7 +318,6 @@ spec:
                                 pattern: ^https?://
                                 type: string
                             required:
-                            - secretName
                             - url
                             type: object
                         type: object

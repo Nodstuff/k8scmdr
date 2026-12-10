@@ -347,8 +347,20 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 			return c.Release != o.Gateway.component().Release && c.Release != "k8scmdr-platform"
 		})
 	}
+	var ai *v1alpha1.PortusAIGateway
+	if impl == v1alpha1.GatewayPortus {
+		ai = o.Gateway.AI
+	}
+	if err := ensureWebhookSecret(ctx, k, ai, randomReader); err != nil {
+		return fmt.Errorf("the ledger's webhook Secret: %w", err)
+	}
 	if err := f.Installer(kubeconfig).Apply(ctx, cs...); err != nil {
 		return err
+	}
+	if impl != "" {
+		if err := shareLedgerSecrets(ctx, k, ai, f.log()); err != nil {
+			return fmt.Errorf("the ledger's Secrets: %w", err)
+		}
 	}
 	if !gatewayOnly {
 		// After the platform chart, which no longer renders the stores.

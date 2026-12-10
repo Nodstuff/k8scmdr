@@ -386,7 +386,9 @@ type PortusAIGateway struct {
 
 	// LedgerClients are the namespaces whose pods may reach the ledger's
 	// HTTP API: usage reads and API key administration. A NetworkPolicy
-	// admits only these, Portus's own pods and the data planes.
+	// admits only these, Portus's own pods and the data planes, and
+	// k8scmdr copies the ledger's admin token (portus-gateway-ledger-admin,
+	// key token) and the webhook's Secret into each of them.
 	// +optional
 	LedgerClients []string `json:"ledgerClients,omitempty"`
 }
@@ -398,13 +400,15 @@ type PortusWebhook struct {
 	// +kubebuilder:validation:Pattern=`^https?://`
 	URL string `json:"url"`
 
-	// SecretName is the Secret in portus-system that holds the HMAC key.
-	// Create it before `cluster up`; the ledger does not start without it.
-	// +kubebuilder:validation:MinLength=1
-	SecretName string `json:"secretName"`
+	// SecretName is a Secret in portus-system that holds the HMAC key, for
+	// a key you manage: create it before `cluster up`, as the ledger does
+	// not start without it. Empty: k8scmdr generates one,
+	// k8scmdr-ledger-webhook (key secret), and copies it to the
+	// ledgerClients namespaces.
+	// +optional
+	SecretName string `json:"secretName,omitempty"`
 
-	// SecretKey is the key in that Secret.
-	// +kubebuilder:default=secret
+	// SecretKey is the key in SecretName's Secret. Default: secret.
 	// +optional
 	SecretKey string `json:"secretKey,omitempty"`
 }

@@ -275,29 +275,54 @@ spec:
     implementation: portus
     portus:
       aiGateway:
-        jwtIssuers: [https://dex.dev.sbx.example.com]   # optional
-        ledgerClients: [myapp]                           # optional
-        webhook:                                        # optional
+        ledgerClients: [myapp]          # namespaces that use the ledger
+        webhook:                        # optional
           url: http://hub.myapp.svc:8080/portus/events
-          secretName: portus-events-hmac   # in portus-system, key `secret`
+        jwtIssuers: [https://dex.dev.sbx.example.com]   # optional
 ```
 
 - **The ledger** keeps its SQLite database on a 1Gi volume in
   `portus-system`.
+- **`ledgerClients`** are the namespaces whose apps call the ledger: to mint
+  API keys, read usage, or receive the webhook. k8scmdr copies the Secrets
+  they need into each of them, under the same names, so nobody copies them by
+  hand:
+
+  | Secret | Key | What it is |
+  |---|---|---|
+  | `portus-gateway-ledger-admin` | `token` | The ledger's bearer token |
+  | `k8scmdr-ledger-webhook` | `secret` | The webhook's HMAC key, when k8scmdr generates it |
+
+  Each copy is labelled `k8scmdr.dev/ledger-copy=true`, and the next
+  `cluster up` updates it. A namespace created after `cluster up` gets its
+  copies on the next one. Removing a namespace from the list removes its
+  copies. k8scmdr won't overwrite a Secret it didn't make, unless the data
+  is the same.
+- **The admin token can do everything:** read every tenant's usage, and mint
+  and revoke every key. The ledger has no other token. A read-only or
+  per-tenant token would have to come from Portus, so list only namespaces
+  you trust with the whole ledger.
 - **`webhook`** receives budget and refusal events, each signed with
-  `x-portus-signature: sha256=<HMAC of the body>`. There is one per
-  cluster. Create the Secret in `portus-system` before `cluster up`; the
-  ledger does not start without it.
+  `x-portus-signature: sha256=<HMAC of the body>`. There is one per cluster.
+  With no `secretName`, k8scmdr generates the key once, before Portus starts,
+  and shares it with `ledgerClients`. To bring your own, set `secretName`
+  (and `secretKey`, default `secret`), and create that Secret in
+  `portus-system` before `cluster up`: the ledger doesn't start without it.
 - **`jwtIssuers`** are the OAuth issuers whose tokens an AIRoute may accept.
 - **The ledger's network:** k8scmdr owns a NetworkPolicy, `k8scmdr-ledger`
   in `portus-system`. It admits the data planes (from any namespace) and
-  Portus's own pods on both ports. Pods in the namespaces listed in
-  `ledgerClients` get the HTTP port, which serves usage reads (some without
-  a token) and API key administration. Don't add policies to `portus-system`
-  yourself: one that misses a data plane stops metering, and the only sign is
-  a warning in the data plane's log.
-- Removing `aiGateway` turns it off on the next `cluster up`. The CRDs and
-  their objects stay, but nothing serves them.
+  Portus's own pods on both ports. Pods in `ledgerClients` get the HTTP port,
+  which serves usage reads (some without a token) and key administration.
+  Don't add policies to `portus-system` yourself: one that misses a data
+  plane stops metering, and the only sign is a warning in the data plane's
+  log.
+- **API versions:** Portus 0.6.0 stores its kinds as
+  `portus-gateway.dev/v1beta1`. It still serves `v1alpha1`, with a
+  deprecation warning, until a later Portus release drops it. Write
+  `v1beta1`.
+- Removing `aiGateway` turns it off on the next `cluster up`, and removes
+  the copied Secrets. The CRDs and their objects stay, but nothing serves
+  them.
 
 Attach AIRoutes to the `sandboxes` Gateway, as for any route.
 
@@ -335,6 +360,34 @@ spec:
 `k8scmdr cluster env NAME` prints the `KUBECONFIG`, `AWS_PROFILE` and
 `AWS_REGION` for working on a cluster by hand. The EKS cluster, and its
 kubectl context, is `k8scmdr-<name>`.
+
+### OIDC issuers inside the cluster
+
+An OIDC issuer URL must be https, and the same URL must work for browsers
+and for pods, because a token's `iss` is compared as a string. Route the
+issuer through the `sandboxes` Gateway and use its public name everywhere:
+
+- Pods resolve `*.<cluster>.<zone>` to the gateway (k8scmdr adds that to
+  CoreDNS), so `https://auth.<cluster>.<zone>` from a pod reaches the same
+  route a laptop on the VPN does. The cluster's wildcard certificate is
+  valid on both paths, with no extra trust bundle.
+- `core.dex` is this pattern already: `https://dex.<cluster>.<zone>`.
+- Your own Dex (or another issuer): give it an HTTPRoute on `sandboxes`,
+  section `https`, and set its issuer to that URL. Don't use the Service's
+  `http://…svc` name as the issuer; it is not https, and browsers can't
+  reach it.
+
+### Health probes on mTLS ports
+
+The kubelet probes from the node, with no client certificate, so a probe
+on a port that requires mTLS fails the handshake. The server then logs an
+error on every probe. Serve health on a separate plain port instead:
+
+- Listen on a second port, such as `8081`, with only `/healthz` and
+  `/readyz`, and point `livenessProbe` and `readinessProbe` at it.
+- Don't put that port in a Service or a route. NetworkPolicies don't block
+  the kubelet's probes, so a default-deny policy needs no rule for it.
+- For a gRPC server, a `grpc` probe on the plain port works the same way.
 
 ## Without the VPN
 

@@ -331,7 +331,7 @@
                       "type": "array"
                     },
                     "ledgerClients": {
-                      "description": "LedgerClients are the namespaces whose pods may reach the ledger's\nHTTP API: usage reads and API key administration. A NetworkPolicy\nadmits only these, Portus's own pods and the data planes.",
+                      "description": "LedgerClients are the namespaces whose pods may reach the ledger's\nHTTP API: usage reads and API key administration. A NetworkPolicy\nadmits only these, Portus's own pods and the data planes, and\nk8scmdr copies the ledger's admin token (portus-gateway-ledger-admin,\nkey token) and the webhook's Secret into each of them.",
                       "items": {
                         "type": "string"
                       },
@@ -342,13 +342,11 @@
                       "description": "Webhook receives the ledger's budget and refusal events. One per\ncluster. Off when absent.",
                       "properties": {
                         "secretKey": {
-                          "default": "secret",
-                          "description": "SecretKey is the key in that Secret.",
+                          "description": "SecretKey is the key in SecretName's Secret. Default: secret.",
                           "type": "string"
                         },
                         "secretName": {
-                          "description": "SecretName is the Secret in portus-system that holds the HMAC key.\nCreate it before `cluster up`; the ledger does not start without it.",
-                          "minLength": 1,
+                          "description": "SecretName is a Secret in portus-system that holds the HMAC key, for\na key you manage: create it before `cluster up`, as the ledger does\nnot start without it. Empty: k8scmdr generates one,\nk8scmdr-ledger-webhook (key secret), and copies it to the\nledgerClients namespaces.",
                           "type": "string"
                         },
                         "url": {
@@ -358,7 +356,6 @@
                         }
                       },
                       "required": [
-                        "secretName",
                         "url"
                       ],
                       "type": "object"
