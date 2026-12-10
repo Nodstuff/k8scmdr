@@ -341,10 +341,12 @@ type GatewaySpec struct {
 	// +optional
 	Implementation GatewayImplementation `json:"implementation,omitempty"`
 
-	// Portus and Envoy pin each implementation's chart version, for
-	// whichever one the cluster gets. Empty: the versions this k8scmdr pins.
+	// Portus configures the Portus gateway, when the cluster gets it: its
+	// chart version and AI gateway.
 	// +optional
-	Portus *GatewayChart `json:"portus,omitempty"`
+	Portus *PortusSpec `json:"portus,omitempty"`
+	// Envoy pins Envoy Gateway's chart version, when the cluster gets it.
+	// Empty: the version this k8scmdr pins.
 	// +optional
 	Envoy *GatewayChart `json:"envoy,omitempty"`
 
@@ -353,6 +355,52 @@ type GatewaySpec struct {
 	// Envoy, the CRDs its chart bundles.
 	// +optional
 	API *GatewayAPISpec `json:"api,omitempty"`
+}
+
+// PortusSpec configures the Portus gateway.
+type PortusSpec struct {
+	// Version of the chart, such as 0.5.0. Empty: the version this
+	// k8scmdr pins.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	Version string `json:"version,omitempty"`
+
+	// AIGateway turns on Portus's AI gateway: the ledger, which meters
+	// model and MCP traffic, and the data planes that serve AIRoute,
+	// AIProvider and AIUsagePolicy objects. Off when absent.
+	// +optional
+	AIGateway *PortusAIGateway `json:"aiGateway,omitempty"`
+}
+
+// PortusAIGateway is Portus's AI gateway. Set it, even to {}, to turn it on.
+type PortusAIGateway struct {
+	// Webhook receives the ledger's budget and refusal events. One per
+	// cluster. Off when absent.
+	// +optional
+	Webhook *PortusWebhook `json:"webhook,omitempty"`
+
+	// JWTIssuers are the OAuth issuers whose bearer tokens AIRoutes may
+	// accept (an AIRoute's spec.auth.jwt.issuer must be one of them).
+	// +optional
+	JWTIssuers []string `json:"jwtIssuers,omitempty"`
+}
+
+// PortusWebhook is where the ledger POSTs its events, each signed with an
+// HMAC key from a Secret in portus-system.
+type PortusWebhook struct {
+	// URL receives the events, such as an in-cluster Service's.
+	// +kubebuilder:validation:Pattern=`^https?://`
+	URL string `json:"url"`
+
+	// SecretName is the Secret in portus-system that holds the HMAC key.
+	// Create it before `cluster up`; the ledger does not start without it.
+	// +kubebuilder:validation:MinLength=1
+	SecretName string `json:"secretName"`
+
+	// SecretKey is the key in that Secret.
+	// +kubebuilder:default=secret
+	// +optional
+	SecretKey string `json:"secretKey,omitempty"`
 }
 
 // GatewayChart pins an implementation's Helm chart.

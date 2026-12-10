@@ -263,6 +263,36 @@ spec:
 Nothing is exposed outside the cluster: a LoadBalancer Service would be a
 public load balancer.
 
+### Portus's AI gateway
+
+Portus can also meter model and MCP traffic: its ledger records usage, and
+its data planes serve `AIRoute`, `AIProvider` and `AIUsagePolicy` objects.
+It is off until `spec.gateway.portus.aiGateway` is set, even to `{}`:
+
+```yaml
+spec:
+  gateway:
+    implementation: portus
+    portus:
+      aiGateway:
+        jwtIssuers: [https://dex.dev.sbx.example.com]   # optional
+        webhook:                                        # optional
+          url: http://hub.myapp.svc:8080/portus/events
+          secretName: portus-events-hmac   # in portus-system, key `secret`
+```
+
+- **The ledger** keeps its SQLite database on a 1Gi volume in
+  `portus-system`.
+- **`webhook`** receives budget and refusal events, each signed with
+  `x-portus-signature: sha256=<HMAC of the body>`. There is one per
+  cluster. Create the Secret in `portus-system` before `cluster up`; the
+  ledger does not start without it.
+- **`jwtIssuers`** are the OAuth issuers whose tokens an AIRoute may accept.
+- Removing `aiGateway` turns it off on the next `cluster up`. The CRDs and
+  their objects stay, but nothing serves them.
+
+Attach AIRoutes to the `sandboxes` Gateway, as for any route.
+
 ### Apps outside sandboxes
 
 The shared Gateway is the only way in, for sandboxes and for anything you

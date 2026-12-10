@@ -248,7 +248,9 @@ spec:
                         type: string
                     type: object
                   envoy:
-                    description: GatewayChart pins an implementation's Helm chart.
+                    description: |-
+                      Envoy pins Envoy Gateway's chart version, when the cluster gets it.
+                      Empty: the version this k8scmdr pins.
                     properties:
                       version:
                         description: Version of the chart, such as 0.5.0.
@@ -267,15 +269,53 @@ spec:
                     type: string
                   portus:
                     description: |-
-                      Portus and Envoy pin each implementation's chart version, for
-                      whichever one the cluster gets. Empty: the versions this k8scmdr pins.
+                      Portus configures the Portus gateway, when the cluster gets it: its
+                      chart version and AI gateway.
                     properties:
+                      aiGateway:
+                        description: |-
+                          AIGateway turns on Portus's AI gateway: the ledger, which meters
+                          model and MCP traffic, and the data planes that serve AIRoute,
+                          AIProvider and AIUsagePolicy objects. Off when absent.
+                        properties:
+                          jwtIssuers:
+                            description: |-
+                              JWTIssuers are the OAuth issuers whose bearer tokens AIRoutes may
+                              accept (an AIRoute's spec.auth.jwt.issuer must be one of them).
+                            items:
+                              type: string
+                            type: array
+                          webhook:
+                            description: |-
+                              Webhook receives the ledger's budget and refusal events. One per
+                              cluster. Off when absent.
+                            properties:
+                              secretKey:
+                                default: secret
+                                description: SecretKey is the key in that Secret.
+                                type: string
+                              secretName:
+                                description: |-
+                                  SecretName is the Secret in portus-system that holds the HMAC key.
+                                  Create it before `cluster up`; the ledger does not start without it.
+                                minLength: 1
+                                type: string
+                              url:
+                                description: URL receives the events, such as an in-cluster
+                                  Service's.
+                                pattern: ^https?://
+                                type: string
+                            required:
+                            - secretName
+                            - url
+                            type: object
+                        type: object
                       version:
-                        description: Version of the chart, such as 0.5.0.
+                        description: |-
+                          Version of the chart, such as 0.5.0. Empty: the version this
+                          k8scmdr pins.
                         pattern: ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
                         type: string
-                    required:
-                    - version
                     type: object
                 type: object
               k3s:

@@ -65,6 +65,8 @@ type GatewayOptions struct {
 	// APIVersion is the Gateway API release k8scmdr applies; empty leaves
 	// the CRDs to the implementation's chart.
 	APIVersion, APIChannel string
+	// AI is Portus's AI gateway; nil leaves it off.
+	AI *v1alpha1.PortusAIGateway
 }
 
 // GatewayFor is impl with the versions c's spec pins, or this k8scmdr's.
@@ -83,8 +85,11 @@ func GatewayFor(c *v1alpha1.Cluster, impl v1alpha1.GatewayImplementation) Gatewa
 	switch impl {
 	case v1alpha1.GatewayPortus:
 		g.Version = PortusVersion
-		if spec.Portus != nil {
-			g.Version = spec.Portus.Version
+		if p := spec.Portus; p != nil {
+			if p.Version != "" {
+				g.Version = p.Version
+			}
+			g.AI = p.AIGateway
 		}
 		if g.APIVersion == "" {
 			g.APIVersion = GatewayAPIVersion
@@ -167,7 +172,33 @@ func (g GatewayOptions) component() Component {
 				"service":            map[string]any{"type": "ClusterIP"},
 				"replicasPerGateway": 1,
 			},
+			"aiGateway": g.aiValues(),
 		},
+	}
+}
+
+// aiValues are the Portus chart's aiGateway values. They are always set, so
+// removing aiGateway from the spec turns it off.
+func (g GatewayOptions) aiValues() map[string]any {
+	if g.AI == nil {
+		return map[string]any{"enabled": false}
+	}
+	ledger := map[string]any{}
+	if w := g.AI.Webhook; w != nil {
+		key := w.SecretKey
+		if key == "" {
+			key = "secret"
+		}
+		ledger["webhook"] = map[string]any{"url": w.URL, "secretName": w.SecretName, "secretKey": key}
+	}
+	issuers := g.AI.JWTIssuers
+	if issuers == nil {
+		issuers = []string{}
+	}
+	return map[string]any{
+		"enabled": true,
+		"ledger":  ledger,
+		"jwt":     map[string]any{"issuers": issuers},
 	}
 }
 

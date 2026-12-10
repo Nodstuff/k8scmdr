@@ -134,7 +134,7 @@ func TestGatewayFor(t *testing.T) {
 		t.Errorf("envoy leaves the CRDs to its chart: %+v", g)
 	}
 	pinned := &v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Gateway: &v1alpha1.GatewaySpec{
-		Portus: &v1alpha1.GatewayChart{Version: "0.5.0"},
+		Portus: &v1alpha1.PortusSpec{Version: "0.5.0"},
 		API:    &v1alpha1.GatewayAPISpec{Version: "v1.7.0"},
 	}}}
 	if g := GatewayFor(pinned, v1alpha1.GatewayPortus); g.Version != "0.5.0" || g.APIVersion != "v1.7.0" || g.APIChannel != "experimental" {
@@ -210,5 +210,34 @@ func TestRegistryRouteTakesLargeLayersOnPortus(t *testing.T) {
 	o.Gateway = GatewayFor(&v1alpha1.Cluster{}, v1alpha1.GatewayEnvoy)
 	if strings.Contains(render(t, o), "RequestBodySizeLimitPolicy") {
 		t.Fatal("a Portus policy rendered for Envoy")
+	}
+}
+
+func TestPortusAIGateway(t *testing.T) {
+	ai := func(c *v1alpha1.Cluster) map[string]any {
+		return GatewayFor(c, v1alpha1.GatewayPortus).component().Values["aiGateway"].(map[string]any)
+	}
+	if v := ai(&v1alpha1.Cluster{}); v["enabled"] != false {
+		t.Errorf("off by default, and set so removing it turns it off: %v", v)
+	}
+	on := &v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Gateway: &v1alpha1.GatewaySpec{Portus: &v1alpha1.PortusSpec{
+		AIGateway: &v1alpha1.PortusAIGateway{
+			Webhook:    &v1alpha1.PortusWebhook{URL: "http://hub.apps.svc:8080/events", SecretName: "events-hmac"},
+			JWTIssuers: []string{"https://dex.dev.sbx.example.com"},
+		},
+	}}}}
+	if g := GatewayFor(on, v1alpha1.GatewayPortus); g.Version != PortusVersion {
+		t.Errorf("aiGateway alone keeps the pinned version: %q", g.Version)
+	}
+	v := ai(on)
+	wh := v["ledger"].(map[string]any)["webhook"].(map[string]any)
+	if v["enabled"] != true || wh["url"] != "http://hub.apps.svc:8080/events" || wh["secretName"] != "events-hmac" || wh["secretKey"] != "secret" {
+		t.Errorf("values = %v", v)
+	}
+	if is := v["jwt"].(map[string]any)["issuers"].([]string); len(is) != 1 {
+		t.Errorf("issuers = %v", is)
+	}
+	if v := ai(&v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Gateway: &v1alpha1.GatewaySpec{Portus: &v1alpha1.PortusSpec{AIGateway: &v1alpha1.PortusAIGateway{}}}}}); v["enabled"] != true {
+		t.Errorf("{} turns it on with no webhook: %v", v)
 	}
 }
