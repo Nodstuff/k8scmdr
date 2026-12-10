@@ -1,0 +1,4 @@
+# Set by `cluster up`; there is nothing to configure by hand.
+image: ""
+configMap: ""
+clusterYAML: ""

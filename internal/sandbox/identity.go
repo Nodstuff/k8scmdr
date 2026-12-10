@@ -1,0 +1,123 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	authv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+)
+
+// ShortName is the name k8scmdr knows a Kubernetes user by: for an AWS
+// identity (arn:aws:sts::<account>:assumed-role/<role>/<session>) its
+// session name, and in every case without any @domain. The cluster's
+// ownership policy (platform chart, ownership.yaml) computes the same name
+// in CEL, so the two must stay in step.
+func ShortName(username string) string {
+	if strings.HasPrefix(username, "arn:") {
+		username = username[strings.LastIndex(username, "/")+1:]
+	}
+	username, _, _ = strings.Cut(username, "@")
+	return username
+}
+
+// username is who the cluster says is calling.
+func username(ctx context.Context, e *Env) (string, error) {
+	if e.username != "" {
+		return e.username, nil
+	}
+	r, err := e.Core.Kube.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	if err != nil {
+		return "", fmt.Errorf("asking the cluster who you are: %w", err)
+	}
+	e.username = r.Status.UserInfo.Username
+	return e.username, nil
+}
+
+// system says whether the caller is Kubernetes itself or a service account,
+// such as the reaper: the ownership rules are for people.
+func system(ctx context.Context, e *Env) (bool, error) {
+	u, err := username(ctx, e)
+	return strings.HasPrefix(u, "system:"), err
+}
+
+// Me is who the cluster says is calling, as ShortName.
+func Me(ctx context.Context, e *Env) (string, error) {
+	if e.me != "" {
+		return e.me, nil
+	}
+	u, err := username(ctx, e)
+	if err != nil {
+		return "", err
+	}
+	me := ShortName(u)
+	if me == "" || labelValue(me) != me {
+		return "", fmt.Errorf("your name on the cluster, %q, is not usable as a sandbox owner", u)
+	}
+	e.me = me
+	return me, nil
+}
+
+// Admins are c's admins, its owner included.
+func Admins(c *v1alpha1.Cluster) []string {
+	out := slices.Clone(c.Spec.Admins)
+	if c.Spec.Owner != "" && !slices.Contains(out, c.Spec.Owner) {
+		out = append(out, c.Spec.Owner)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// IsAdmin says whether the caller may change every sandbox on e's cluster.
+func IsAdmin(ctx context.Context, e *Env) (bool, error) {
+	me, err := Me(ctx, e)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(Admins(e.Core.Cluster), me), nil
+}
+
+// mayChange refuses the caller a sandbox owned by someone else, unless the
+// caller is an admin. The cluster enforces the same rule; this says so
+// before any work starts, and plainly.
+func mayChange(ctx context.Context, e *Env, name, owner, verb string) error {
+	if owner == "" {
+		return nil
+	}
+	if sys, err := system(ctx, e); err != nil || sys {
+		return err
+	}
+	me, err := Me(ctx, e)
+	if err != nil {
+		return err
+	}
+	if me == owner {
+		return nil
+	}
+	admin, err := IsAdmin(ctx, e)
+	if err != nil || admin {
+		return err
+	}
+	return fmt.Errorf("sandbox %s belongs to %s: only they or an admin (%s) can %s it", name, owner, strings.Join(Admins(e.Core.Cluster), ", "), verb)
+}
+
+// Visible is what the caller sees of rows: everything for an admin (and
+// for Kubernetes itself), else only their own sandboxes.
+func Visible(ctx context.Context, e *Env, rows []Row) ([]Row, error) {
+	if sys, err := system(ctx, e); err != nil || sys {
+		return rows, err
+	}
+	admin, err := IsAdmin(ctx, e)
+	if err != nil || admin {
+		return rows, err
+	}
+	me, err := Me(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(rows, func(r Row) bool { return r.Owner != me }), nil
+}

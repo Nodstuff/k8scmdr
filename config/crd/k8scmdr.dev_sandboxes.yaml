@@ -1,0 +1,415 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: sandboxes.k8scmdr.dev
+spec:
+  group: k8scmdr.dev
+  names:
+    kind: Sandbox
+    listKind: SandboxList
+    plural: sandboxes
+    shortNames:
+    - sbx
+    singular: sandbox
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Sandbox is one disposable environment for an app.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: SandboxSpec is what a sandbox should look like.
+            properties:
+              addons:
+                description: |-
+                  Addons are add-ons to turn on, by name. With a Project these come from
+                  its catalogue; with a chart they are <name>.enabled toggles.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              build:
+                description: Build lists images to build locally and push before deploying.
+                items:
+                  description: |-
+                    ImageBuild describes one image k8scmdr builds locally and pushes to the
+                    cluster's registry, and where the chart expects its repository and tag.
+                  properties:
+                    context:
+                      default: .
+                      description: Context is the build context directory, relative
+                        to the source root.
+                      type: string
+                    dockerfile:
+                      default: Dockerfile
+                      description: Dockerfile path, relative to the context.
+                      type: string
+                    ko:
+                      description: |-
+                        Ko builds a Go main package with ko instead of a Dockerfile: no Docker
+                        daemon, and native arm64 on Apple Silicon.
+                      properties:
+                        importPath:
+                          description: |-
+                            ImportPath is the main package, relative to the context, such as
+                            ./cmd/app.
+                          minLength: 1
+                          type: string
+                      required:
+                      - importPath
+                      type: object
+                    name:
+                      description: Name identifies the image. With a Project, it must
+                        match a Project image.
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    prepare:
+                      description: |-
+                        Prepare is a command run in the source directory before the build,
+                        such as [make, dist] to stage files the Dockerfile copies.
+                      items:
+                        type: string
+                      type: array
+                    repositoryKey:
+                      description: |-
+                        RepositoryKey is the dotted chart values path that receives the pushed
+                        image's repository, such as image.repository.
+                      type: string
+                    tagKey:
+                      description: |-
+                        TagKey is the dotted chart values path that receives the pushed tag,
+                        such as image.tag.
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              chart:
+                description: Chart points straight at a Helm chart, without a Project.
+                properties:
+                  enable:
+                    description: |-
+                      Enable turns on boolean <name>.enabled toggles that already exist in the
+                      chart's values.yaml. It is the only way a Sandbox changes chart values.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  path:
+                    description: |-
+                      Path is the chart's directory, relative to the source root. Empty means
+                      the root. Ignored for OCI sources.
+                    type: string
+                  source:
+                    description: Source is where the chart's files come from.
+                    properties:
+                      git:
+                        description: Git is a remote git repository.
+                        properties:
+                          ref:
+                            default: main
+                            description: Ref is a branch, tag or commit.
+                            type: string
+                          url:
+                            description: URL of the repository.
+                            minLength: 1
+                            type: string
+                        required:
+                        - url
+                        type: object
+                      oci:
+                        description: OCI is a chart in an OCI registry, such as oci://ghcr.io/org/charts/app.
+                        properties:
+                          ref:
+                            description: Ref is the chart reference, starting with
+                              oci://.
+                            pattern: ^oci://
+                            type: string
+                          version:
+                            description: Version of the chart. Empty means the latest.
+                            type: string
+                        required:
+                        - ref
+                        type: object
+                      path:
+                        description: Path is a local directory, such as a checkout
+                          of the app's repo.
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: set exactly one of path, git and oci
+                      rule: '[has(self.path), has(self.git), has(self.oci)].filter(x,
+                        x).size() == 1'
+                  valuesFiles:
+                    description: ValuesFiles are layered in order, relative to the
+                      source root.
+                    items:
+                      type: string
+                    type: array
+                required:
+                - source
+                type: object
+              core:
+                additionalProperties:
+                  description: CoreBinding is one sandbox's choice for one core service.
+                  properties:
+                    data:
+                      description: 'Data is how a tenant''s data starts out: seed
+                        (default) or clone.'
+                      enum:
+                      - seed
+                      - clone
+                      type: string
+                    mode:
+                      default: tenant
+                      description: Mode is tenant (default), main or own.
+                      enum:
+                      - tenant
+                      - main
+                      - own
+                      type: string
+                  type: object
+                  x-kubernetes-validations:
+                  - message: 'data: clone needs mode: tenant'
+                    rule: '!has(self.data) || self.data != ''clone'' || self.mode
+                      == ''tenant'''
+                description: |-
+                  Core binds each core service the app uses to a mode. Keys are core
+                  service names, such as postgres or nats.
+                type: object
+              owner:
+                description: Owner of the sandbox. Defaults to your tailnet identity.
+                type: string
+              project:
+                description: |-
+                  Project names a saved Project in a catalogue. Use chart instead to
+                  point straight at a chart.
+                type: string
+              source:
+                description: |-
+                  Source replaces the Project's chart source, such as a local checkout of
+                  the branch under test. The Project's chart path and values still apply,
+                  and images build from here.
+                properties:
+                  git:
+                    description: Git is a remote git repository.
+                    properties:
+                      ref:
+                        default: main
+                        description: Ref is a branch, tag or commit.
+                        type: string
+                      url:
+                        description: URL of the repository.
+                        minLength: 1
+                        type: string
+                    required:
+                    - url
+                    type: object
+                  oci:
+                    description: OCI is a chart in an OCI registry, such as oci://ghcr.io/org/charts/app.
+                    properties:
+                      ref:
+                        description: Ref is the chart reference, starting with oci://.
+                        pattern: ^oci://
+                        type: string
+                      version:
+                        description: Version of the chart. Empty means the latest.
+                        type: string
+                    required:
+                    - ref
+                    type: object
+                  path:
+                    description: Path is a local directory, such as a checkout of
+                      the app's repo.
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: set exactly one of path, git and oci
+                  rule: '[has(self.path), has(self.git), has(self.oci)].filter(x,
+                    x).size() == 1'
+              target:
+                description: Target is where the sandbox runs.
+                properties:
+                  cluster:
+                    description: Cluster is the name of an existing k8scmdr Cluster.
+                    maxLength: 20
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                  dedicated:
+                    description: Dedicated creates a cluster for this sandbox alone.
+                    properties:
+                      k3s:
+                        description: K3s sizes the box.
+                        properties:
+                          diskGiB:
+                            default: 50
+                            description: DiskGiB is the root volume size.
+                            format: int32
+                            minimum: 20
+                            type: integer
+                          instanceType:
+                            default: m8g.large
+                            description: InstanceType is an arm64 Graviton type, such
+                              as m8g.large.
+                            pattern: ^[a-z]+[0-9]+g[a-z]*\.[a-z0-9]+$
+                            type: string
+                          spot:
+                            description: Spot uses a spot instance.
+                            type: boolean
+                        type: object
+                      provider:
+                        description: Provider of the dedicated cluster. Only k3s for
+                          now.
+                        enum:
+                        - k3s
+                        type: string
+                    required:
+                    - provider
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: set exactly one of cluster and dedicated
+                  rule: has(self.cluster) != has(self.dedicated)
+              ttl:
+                default: 24h
+                description: TTL after which the reaper deletes the sandbox.
+                type: string
+            required:
+            - target
+            type: object
+            x-kubernetes-validations:
+            - message: set exactly one of project and chart
+              rule: has(self.project) != has(self.chart)
+            - message: source overrides a Project's chart source; with chart, set
+                chart.source instead
+              rule: '!has(self.source) || has(self.project)'
+          status:
+            description: SandboxStatus is written by k8scmdr, never by hand.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              endpoints:
+                additionalProperties:
+                  type: string
+                description: Endpoints maps a service name to its URL.
+                type: object
+              expiresAt:
+                format: date-time
+                type: string
+              namespace:
+                type: string
+              phase:
+                description: SandboxPhase is where a sandbox is in its life.
+                enum:
+                - Pending
+                - Provisioning
+                - Deploying
+                - Ready
+                - Failed
+                - Expired
+                type: string
+              tenants:
+                additionalProperties:
+                  additionalProperties:
+                    type: string
+                  type: object
+                description: |-
+                  Tenants maps a core service name to the tenant details k8scmdr created,
+                  such as {database: sbx_pr_1234}. Never holds secrets.
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be at most 20 characters, so generated hostnames
+            stay under the 63-character DNS label limit
+          rule: self.metadata.name.size() <= 20
+        - message: 'metadata.name must be a DNS label: lowercase letters, digits and
+            dashes'
+          rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources:
+      status: {}

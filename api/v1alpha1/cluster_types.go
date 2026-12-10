@@ -1,0 +1,345 @@
+package v1alpha1
+
+import (
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// ClusterProvider says how a Cluster comes to exist.
+// +kubebuilder:validation:Enum=eks;k3s;existing
+type ClusterProvider string
+
+const (
+	// ClusterProviderEKS is created by k8scmdr with Terraform.
+	ClusterProviderEKS ClusterProvider = "eks"
+	// ClusterProviderK3s is an EC2 box running k3s, created with Terraform.
+	ClusterProviderK3s ClusterProvider = "k3s"
+	// ClusterProviderExisting is adopted: k8scmdr only bootstraps it.
+	ClusterProviderExisting ClusterProvider = "existing"
+)
+
+// AWSSpec is where AWS resources are created.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.tags) || self.tags.all(k, !k.startsWith('k8scmdr.dev/'))",message="tag keys starting with k8scmdr.dev/ are set by k8scmdr"
+type AWSSpec struct {
+	// AccountID is the AWS account the cluster lives in. k8scmdr refuses to
+	// run when your credentials point at a different account.
+	// +kubebuilder:validation:Pattern=`^[0-9]{12}$`
+	AccountID string `json:"accountId"`
+	// +kubebuilder:validation:Pattern=`^[a-z]{2}(-[a-z]+)+-[0-9]$`
+	Region string `json:"region"`
+	// Tags go on every AWS resource k8scmdr creates for the cluster, on top
+	// of the defaults in your k8scmdr config. Values may use ${owner} and
+	// ${cluster}. k8scmdr adds its own k8scmdr.dev/* tags.
+	// +kubebuilder:validation:MaxProperties=40
+	// +optional
+	Tags map[string]string `json:"tags,omitempty"`
+}
+
+// NetworkSpec either creates a VPC or uses an existing one.
+//
+// +kubebuilder:validation:XValidation:rule="has(self.vpcId) != (has(self.create) && self.create)",message="set either create: true (with cidr) or vpcId"
+type NetworkSpec struct {
+	// +optional
+	Create bool `json:"create,omitempty"`
+	// CIDR of the new VPC.
+	// +kubebuilder:default="10.60.0.0/16"
+	// +optional
+	CIDR string `json:"cidr,omitempty"`
+	// VPCID of an existing VPC.
+	// +optional
+	VPCID string `json:"vpcId,omitempty"`
+}
+
+// NodeGroup is one EKS managed node group. Instance types must be Graviton.
+//
+// +kubebuilder:validation:XValidation:rule="self.min <= self.max",message="min must not exceed max"
+type NodeGroup struct {
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+	// InstanceTypes are arm64 Graviton types, such as m8g.xlarge.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:Pattern=`^[a-z]+[0-9]+g[a-z]*\.[a-z0-9]+$`
+	InstanceTypes []string `json:"instanceTypes"`
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	Min int32 `json:"min,omitempty"`
+	// +kubebuilder:default=3
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	Max int32 `json:"max,omitempty"`
+	// +optional
+	Spot bool `json:"spot,omitempty"`
+}
+
+// EKSSpec describes an EKS cluster k8scmdr creates.
+type EKSSpec struct {
+	// Version of Kubernetes, such as "1.35".
+	// +kubebuilder:validation:Pattern=`^1\.[0-9]+$`
+	Version string `json:"version"`
+	// +optional
+	Network *NetworkSpec `json:"network,omitempty"`
+	// +kubebuilder:validation:MinItems=1
+	// +listType=map
+	// +listMapKey=name
+	NodeGroups []NodeGroup `json:"nodeGroups"`
+}
+
+// ExistingSpec adopts a cluster k8scmdr did not create.
+type ExistingSpec struct {
+	// Context is the kubeconfig context to use.
+	// +kubebuilder:validation:MinLength=1
+	Context string `json:"context"`
+}
+
+// DNSSpec is the delegated zone sandbox hostnames live under.
+type DNSSpec struct {
+	// Zone such as sbx.example.com. The cluster's wildcard certificate is
+	// *.<cluster>.<zone>.
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z]{2,}$`
+	Zone string `json:"zone"`
+}
+
+// ClusterCore is one shared core service the cluster runs for tenants.
+type ClusterCore struct {
+	// Provider is the k8scmdr core provider. Defaults to the map key.
+	// +optional
+	Provider string `json:"provider,omitempty"`
+	// Storage for the service's volume.
+	// +optional
+	Storage *resource.Quantity `json:"storage,omitempty"`
+}
+
+// SandboxLimits caps what sandboxes on the cluster can use.
+type SandboxLimits struct {
+	// +kubebuilder:default=20
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxSandboxes int32 `json:"maxSandboxes,omitempty"`
+	// PerSandbox becomes a ResourceQuota on each sandbox namespace.
+	// +optional
+	PerSandbox *SandboxQuota `json:"perSandbox,omitempty"`
+}
+
+// SandboxQuota is a per-sandbox resource cap.
+type SandboxQuota struct {
+	// +optional
+	CPU *resource.Quantity `json:"cpu,omitempty"`
+	// +optional
+	Memory *resource.Quantity `json:"memory,omitempty"`
+}
+
+// ClusterSpec is what a cluster should look like.
+//
+// +kubebuilder:validation:XValidation:rule="(self.provider == 'eks') == has(self.eks) && (self.provider == 'k3s') == has(self.k3s) && (self.provider == 'existing') == has(self.existing)",message="set the block matching provider (eks, k3s or existing) and no other"
+// +kubebuilder:validation:XValidation:rule="self.provider == 'existing' || has(self.aws)",message="aws.region is required unless provider is existing"
+// +kubebuilder:validation:XValidation:rule="self.provider == oldSelf.provider",message="provider cannot change after creation"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.aws) || (has(self.aws) && self.aws.region == oldSelf.aws.region)",message="aws.region cannot change after creation"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.aws) || (has(self.aws) && self.aws.accountId == oldSelf.aws.accountId)",message="aws.accountId cannot change after creation"
+type ClusterSpec struct {
+	Provider ClusterProvider `json:"provider"`
+
+	// +optional
+	Owner string `json:"owner,omitempty"`
+
+	// Admins may change and delete every sandbox; everyone else only their
+	// own. Names are AWS session names before any @domain, as `ls` shows
+	// owners. The owner is always an admin.
+	// +optional
+	// +listType=set
+	Admins []string `json:"admins,omitempty"`
+
+	// Access lets more IAM roles use the cluster, such as a CI role. Anyone
+	// using the creator's role already can.
+	// +optional
+	Access *AccessSpec `json:"access,omitempty"`
+
+	// TTL after which the cluster is destroyed. Zero means long-lived.
+	// +optional
+	TTL *metav1.Duration `json:"ttl,omitempty"`
+
+	// +optional
+	AWS *AWSSpec `json:"aws,omitempty"`
+	// +optional
+	EKS *EKSSpec `json:"eks,omitempty"`
+	// +optional
+	K3s *K3sSpec `json:"k3s,omitempty"`
+	// +optional
+	Existing *ExistingSpec `json:"existing,omitempty"`
+
+	DNS DNSSpec `json:"dns"`
+
+	// Gateway pins the gateway's versions, and can install one up front.
+	// Default: none until the first sandbox, which picks it.
+	// +optional
+	Gateway *GatewaySpec `json:"gateway,omitempty"`
+
+	// Core lists the shared core services sandboxes take tenants on. Empty:
+	// none, and sandboxes bring their own.
+	// +optional
+	Core map[string]ClusterCore `json:"core,omitempty"`
+
+	// Addons are cluster-level add-ons, such as external-secrets.
+	// +optional
+	// +listType=set
+	Addons []string `json:"addons,omitempty"`
+
+	// +optional
+	Limits *SandboxLimits `json:"limits,omitempty"`
+
+	// VPN runs a WireGuard server in the cluster, so laptops reach sandboxes
+	// by their real names (`k8scmdr vpn join`). Set it, even to {}, to turn
+	// it on.
+	// +optional
+	VPN *VPNSpec `json:"vpn,omitempty"`
+}
+
+// VPNSpec configures the cluster's WireGuard server. It listens on one UDP
+// port behind an internet-facing NLB; WireGuard answers nothing that is not
+// signed by a known peer.
+type VPNSpec struct {
+	// Port is the UDP port on the load balancer.
+	// +kubebuilder:default=51820
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	Port int32 `json:"port,omitempty"`
+
+	// ClientCIDR is where peer addresses come from. The server takes the
+	// first address. It must not overlap the VPC or the service network.
+	// +kubebuilder:default="10.99.0.0/24"
+	// +optional
+	ClientCIDR string `json:"clientCIDR,omitempty"`
+
+	// SourceRanges limits who can reach the port, such as the office's
+	// egress addresses. Empty means anywhere.
+	// +optional
+	// +listType=set
+	SourceRanges []string `json:"sourceRanges,omitempty"`
+}
+
+// ClusterPhase is where a cluster is in its life.
+// +kubebuilder:validation:Enum=Provisioning;Bootstrapping;Ready;Degraded;Destroying
+type ClusterPhase string
+
+// ClusterStatus is written by k8scmdr, never by hand.
+type ClusterStatus struct {
+	// +optional
+	Phase ClusterPhase `json:"phase,omitempty"`
+	// APIServer is the cluster's API endpoint.
+	// +optional
+	APIServer string `json:"apiServer,omitempty"`
+
+	// CertificateAuthority is the API's CA bundle, base64 PEM, so any
+	// machine with the state bucket can write a kubeconfig (it holds no
+	// credential: tokens come from `aws eks get-token`).
+	// +optional
+	CertificateAuthority string `json:"certificateAuthority,omitempty"`
+	// +optional
+	Registry string `json:"registry,omitempty"`
+	// HostedZoneID is the public Route53 zone found for spec.dns.zone. While
+	// it is empty the cluster has no wildcard certificate.
+	// +optional
+	HostedZoneID string `json:"hostedZoneID,omitempty"`
+	// State is where the Terraform state and this record live.
+	// +optional
+	State string `json:"state,omitempty"`
+	// +optional
+	Sandboxes int32 `json:"sandboxes,omitempty"`
+	// EstimatedCostPerHour in USD, as a decimal string.
+	// +optional
+	EstimatedCostPerHour string `json:"estimatedCostPerHour,omitempty"`
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// Cluster is somewhere sandboxes run.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:subresource:status
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 20",message="metadata.name must be at most 20 characters"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="metadata.name must be a DNS label: lowercase letters, digits and dashes"
+type Cluster struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   ClusterSpec   `json:"spec"`
+	Status ClusterStatus `json:"status,omitempty"`
+}
+
+// ClusterList is a list of Clusters.
+//
+// +kubebuilder:object:root=true
+type ClusterList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Cluster `json:"items"`
+}
+
+// GatewayImplementation is a Gateway API controller k8scmdr can install.
+// +kubebuilder:validation:Enum=envoy;portus
+type GatewayImplementation string
+
+const (
+	// GatewayEnvoy is Envoy Gateway (gateway.envoyproxy.io).
+	GatewayEnvoy GatewayImplementation = "envoy"
+	// GatewayPortus is Portus (github.com/Portus-Gateway/Portus).
+	GatewayPortus GatewayImplementation = "portus"
+)
+
+// GatewaySpec is the cluster's gateway. A cluster runs at most one
+// implementation, and starts with none: the first sandbox deployed installs
+// the one its Project names, else Portus. Every sandbox's HTTPRoutes attach
+// to its Gateway "sandboxes" in k8scmdr-system.
+type GatewaySpec struct {
+	// Implementation, if set, is installed by `cluster up` before any
+	// sandbox. A cluster already running another one refuses it.
+	// +optional
+	Implementation GatewayImplementation `json:"implementation,omitempty"`
+
+	// Portus and Envoy pin each implementation's chart version, for
+	// whichever one the cluster gets. Empty: the versions this k8scmdr pins.
+	// +optional
+	Portus *GatewayChart `json:"portus,omitempty"`
+	// +optional
+	Envoy *GatewayChart `json:"envoy,omitempty"`
+
+	// API is the Gateway API CRD release k8scmdr installs before the
+	// controller. Empty: for Portus, the release this k8scmdr pins; for
+	// Envoy, the CRDs its chart bundles.
+	// +optional
+	API *GatewayAPISpec `json:"api,omitempty"`
+}
+
+// GatewayChart pins an implementation's Helm chart.
+type GatewayChart struct {
+	// Version of the chart, such as 0.5.0.
+	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	Version string `json:"version"`
+}
+
+// GatewayAPISpec is a release of the Gateway API CRDs.
+type GatewayAPISpec struct {
+	// Version is a gateway-api release tag, such as v1.7.0.
+	// +kubebuilder:validation:Pattern=`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// Channel is standard or experimental. Default: experimental.
+	// +kubebuilder:validation:Enum=standard;experimental
+	// +optional
+	Channel string `json:"channel,omitempty"`
+}
+
+// AccessSpec lists who besides the cluster's creator reaches its API.
+type AccessSpec struct {
+	// Roles are IAM role ARNs, given cluster-admin in Kubernetes. Who may
+	// change which sandbox is still decided by owner and admins.
+	// +optional
+	// +listType=set
+	Roles []string `json:"roles,omitempty"`
+}

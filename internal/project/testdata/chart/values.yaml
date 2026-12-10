@@ -1,0 +1,6 @@
+image: { repository: example/demo, tag: latest }
+redis: { enabled: false }
+cache: { enabled: false }
+clusterWide: { enabled: true }
+url: ""
+host: ""

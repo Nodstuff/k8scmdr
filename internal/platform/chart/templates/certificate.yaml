@@ -1,0 +1,36 @@
+{{- if .Values.tls.enabled }}
+{{- $domain := printf "%s.%s" .Values.cluster .Values.zone }}
+{{- $server := ternary "https://acme-staging-v02.api.letsencrypt.org/directory" "https://acme-v02.api.letsencrypt.org/directory" .Values.tls.staging }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: letsencrypt
+  namespace: {{ .Release.Namespace }}
+spec:
+  acme:
+    server: {{ $server }}
+    {{- with .Values.tls.email }}
+    email: {{ . | quote }}
+    {{- end }}
+    privateKeySecretRef:
+      name: letsencrypt-account
+    solvers:
+      - dns01:
+          route53:
+            region: {{ required "tls.region is required" .Values.tls.region | quote }}
+            hostedZoneID: {{ required "tls.hostedZoneID is required" .Values.tls.hostedZoneID | quote }}
+---
+# One wildcard per cluster keeps us far below Let's Encrypt's 50 per week.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: wildcard
+  namespace: {{ .Release.Namespace }}
+spec:
+  secretName: wildcard-tls
+  dnsNames:
+    - {{ printf "*.%s" $domain | quote }}
+  issuerRef:
+    kind: Issuer
+    name: letsencrypt
+{{- end }}

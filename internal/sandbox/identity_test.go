@@ -1,0 +1,86 @@
+package sandbox
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	authv1 "k8s.io/api/authentication/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+	"github.com/Nodstuff/k8scmdr/internal/core"
+)
+
+func TestShortName(t *testing.T) {
+	for in, want := range map[string]string{
+		"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/tmeaney@example.com": "tmeaney",
+		"arn:aws:sts::1:assumed-role/github-ci/ci-myrepo":                                     "ci-myrepo",
+		"alice@example.com": "alice",
+		"bob":               "bob",
+	} {
+		if got := ShortName(in); got != want {
+			t.Errorf("ShortName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func envAs(username string, admins ...string) *Env {
+	k := fake.NewClientset()
+	k.PrependReactor("create", "selfsubjectreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &authv1.SelfSubjectReview{Status: authv1.SelfSubjectReviewStatus{UserInfo: authv1.UserInfo{Username: username}}}, nil
+	})
+	c := &v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Owner: "tmeaney", Admins: admins}}
+	return &Env{Core: &core.Env{Cluster: c, Kube: k}}
+}
+
+func TestMayChange(t *testing.T) {
+	ctx := context.Background()
+	sso := "arn:aws:sts::1:assumed-role/AWSReservedSSO_Admin_abc/"
+	for _, c := range []struct {
+		who, owner string
+		admins     []string
+		ok         bool
+	}{
+		{sso + "alice@example.com", "alice", nil, true},                           // owner
+		{sso + "alice@example.com", "bob", nil, false},                            // someone else's
+		{sso + "tmeaney@example.com", "bob", nil, true},                           // the cluster's owner is an admin
+		{sso + "carol@example.com", "bob", []string{"carol"}, true},               // a listed admin
+		{"system:serviceaccount:k8scmdr-system:k8scmdr-reaper", "bob", nil, true}, // the reaper
+		{sso + "alice@example.com", "", nil, true},                                // no owner recorded
+	} {
+		err := mayChange(ctx, envAs(c.who, c.admins...), "demo", c.owner, "delete")
+		if (err == nil) != c.ok {
+			t.Errorf("%s on %s's sandbox: err = %v", c.who, c.owner, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "belongs to "+c.owner) {
+			t.Errorf("unclear refusal: %v", err)
+		}
+	}
+}
+
+func TestVisible(t *testing.T) {
+	ctx := context.Background()
+	sso := "arn:aws:sts::1:assumed-role/AWSReservedSSO_Admin_abc/"
+	rows := []Row{{Name: "a", Owner: "alice"}, {Name: "b", Owner: "bob"}}
+	names := func(rs []Row) string {
+		var n []string
+		for _, r := range rs {
+			n = append(n, r.Name)
+		}
+		return strings.Join(n, ",")
+	}
+	for who, want := range map[string]string{
+		sso + "alice@example.com":                             "a",
+		sso + "tmeaney@example.com":                           "a,b",
+		"system:serviceaccount:k8scmdr-system:k8scmdr-reaper": "a,b",
+	} {
+		got, err := Visible(ctx, envAs(who), slices.Clone(rows))
+		if err != nil || names(got) != want {
+			t.Errorf("%s sees %q (%v), want %q", who, names(got), err, want)
+		}
+	}
+}

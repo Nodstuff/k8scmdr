@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=../schemas/project.schema.json
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Project
+metadata:
+  name: podinfo
+spec:
+  chart:
+    source:
+      git:
+        url: https://github.com/stefanprodan/podinfo
+        ref: master
+    path: charts/podinfo
+  images:
+    - name: podinfo
+      repositoryKey: image.repository
+      tagKey: image.tag
+  addons:
+    redis:
+      description: Redis cache, deployed by the chart
+      enable: [redis]

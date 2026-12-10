@@ -1,0 +1,578 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+	"github.com/Nodstuff/k8scmdr/internal/config"
+	"github.com/Nodstuff/k8scmdr/internal/core"
+	"github.com/Nodstuff/k8scmdr/internal/project"
+	"github.com/Nodstuff/k8scmdr/internal/sandbox"
+)
+
+// sandboxEnv connects to a cluster for sandbox work.
+func sandboxEnv(ctx context.Context, clusterName string, log io.Writer, cats []string, verbose bool) (*sandbox.Env, func(), error) {
+	name, err := pickCluster(clusterName)
+	if err != nil {
+		return nil, nil, err
+	}
+	ce, err := coreEnv(ctx, name, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	f, _, err := fetcher(cats, log, verbose)
+	if err != nil {
+		ce.Close()
+		return nil, nil, err
+	}
+	scope, err := discoveryScope(ce.Config)
+	if err != nil {
+		ce.Close()
+		return nil, nil, fmt.Errorf("discovering %s's API: %w", name, err)
+	}
+	return &sandbox.Env{Core: ce, Fetcher: f, Log: log, Scope: scope}, ce.Close, nil
+}
+
+// pickCluster returns name, or the only cluster this machine has a
+// kubeconfig for.
+func pickCluster(name string) (string, error) {
+	if name != "" {
+		return name, nil
+	}
+	names := clusterNames()
+	if len(names) == 1 {
+		return names[0], nil
+	}
+	if len(names) == 0 {
+		return "", errors.New("no clusters on this machine; run `k8scmdr cluster up` first")
+	}
+	return "", fmt.Errorf("give -c CLUSTER (one of %s)", strings.Join(names, ", "))
+}
+
+// openProject finds a Project in the catalogues.
+func openProject(ctx context.Context, e *sandbox.Env, cats []string, name string) (*project.Entry, error) {
+	if name == "" {
+		return nil, nil
+	}
+	_, refs, err := fetcher(cats, io.Discard, false)
+	if err != nil {
+		return nil, err
+	}
+	list, err := e.Fetcher.OpenCatalogues(ctx, refs)
+	if err != nil {
+		return nil, err
+	}
+	en, err := project.Find(list, name)
+	if err != nil {
+		return nil, err
+	}
+	return &en, nil
+}
+
+type upOpts struct {
+	renderOpts
+	noBuild bool
+	builder string
+	ttl     time.Duration
+	// gateway is installed if the cluster has none and the Project names
+	// none.
+	gateway string
+}
+
+func newUp() *cobra.Command {
+	var o upOpts
+	cmd := &cobra.Command{
+		Use:   "up (-f SANDBOX | --project NAME) [-c CLUSTER]",
+		Short: "Create or update a sandbox and print its URLs",
+		Long: "Creates the sandbox's namespace and its tenant on the cluster's core, builds\n" +
+			"its images from your checkout and pushes them to the cluster's registry, then\n" +
+			"installs the chart and waits until it is ready. Running it again deploys\n" +
+			"again with the same passwords and tenant.",
+		Example: "  k8scmdr up --project myapp --source ~/src/myapp --addon ui\n" +
+			"  k8scmdr up -f sandbox.yaml",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runUp(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), o)
+		},
+	}
+	f := cmd.Flags()
+	f.StringVarP(&o.file, "file", "f", "", "Sandbox file")
+	f.StringVar(&o.project, "project", "", "Project from a catalogue")
+	f.StringArrayVar(&o.catalogues, "catalogue", nil, "catalogue directory or git URL (repeatable; replaces the config's)")
+	f.StringVar(&o.name, "name", "", "sandbox name, with --project (default <user>-<project>)")
+	f.StringVarP(&o.cluster, "cluster", "c", "", "cluster (default: the Sandbox's target, or your only cluster)")
+	f.StringArrayVar(&o.addons, "addon", nil, "add-on to turn on, with --project (repeatable)")
+	f.BoolVar(&o.allAddons, "all-addons", false, "turn on every add-on, with --project")
+	f.StringArrayVar(&o.core, "core", nil, "core mode such as postgres=own, with --project (repeatable)")
+	f.StringVar(&o.source, "source", "", "local checkout to build images and take the chart from, with --project")
+	f.BoolVar(&o.noBuild, "no-build", false, "reuse the images the last deploy pushed")
+	f.DurationVar(&o.ttl, "ttl", 0, "delete the sandbox this long after this deploy (default: the Sandbox's ttl, or 24h)")
+	f.StringVar(&o.gateway, "gateway", "", "on a cluster with no gateway yet: install portus or envoy (default: the Project's, else portus)")
+	f.StringVar(&o.builder, "builder", "", "Dockerfile builder: docker or container (default: whichever is running)")
+	f.BoolVarP(&o.verbose, "verbose", "v", false, "show fetch progress")
+	return cmd
+}
+
+func runUp(ctx context.Context, stdout, stderr io.Writer, o upOpts) error {
+	if (o.file == "") == (o.project == "") {
+		return errors.New("give exactly one of -f and --project")
+	}
+	var s *v1alpha1.Sandbox
+	dir := ""
+	if o.file != "" {
+		var err error
+		if s, err = readSandbox(o.file); err != nil {
+			return err
+		}
+		dir = filepath.Dir(o.file)
+		if o.cluster == "" {
+			o.cluster = s.Spec.Target.Cluster
+		}
+	}
+	e, done, err := sandboxEnv(ctx, o.cluster, stderr, o.catalogues, o.verbose)
+	if err != nil {
+		return err
+	}
+	defer done()
+	start := time.Now()
+	s, res, err := upWith(ctx, e, o, s, dir)
+	if err != nil {
+		return err
+	}
+	if src := s.Spec.Source; src != nil && src.Path != "" {
+		rememberSource(s.Spec.Project, src.Path)
+	}
+	printResult(stdout, s.Name, res, time.Since(start))
+	return nil
+}
+
+// upWith creates or updates a sandbox from o on e's cluster: s and dir when
+// it came from a file, else built from o's Project and flags.
+func upWith(ctx context.Context, e *sandbox.Env, o upOpts, s *v1alpha1.Sandbox, dir string) (*v1alpha1.Sandbox, *sandbox.Result, error) {
+	projectName := o.project
+	if s != nil {
+		projectName = s.Spec.Project
+	}
+	proj, err := openProject(ctx, e, o.catalogues, projectName)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s == nil {
+		if o.name == "" {
+			o.name = defaultSandboxName(o.project)
+		}
+		if o.source != "" {
+			abs, err := filepath.Abs(expandTilde(o.source))
+			if err != nil {
+				return nil, nil, err
+			}
+			o.source = abs
+		}
+		if s, err = sandboxFor(o.renderOpts, proj); err != nil {
+			return nil, nil, err
+		}
+		s.APIVersion, s.Kind = v1alpha1.GroupVersion.String(), "Sandbox"
+	}
+	s.Spec.Target.Cluster = e.Core.Cluster.Name
+	if o.ttl > 0 {
+		s.Spec.TTL = &metav1.Duration{Duration: o.ttl}
+	}
+	if o.noBuild {
+		// fine: Deploy reuses the record's images
+	} else if s.Spec.Source == nil && s.Spec.Chart == nil && len(s.Spec.Build) > 0 {
+		return nil, nil, fmt.Errorf("%s builds %s from your checkout: give --source DIR, or --no-build to reuse the last images", s.Name, buildNames(s))
+	}
+	if err := ensureGateway(ctx, e, proj, o.gateway); err != nil {
+		return nil, nil, err
+	}
+	res, err := sandbox.Deploy(ctx, e, sandbox.Options{Sandbox: s, SandboxDir: dir, Project: proj, NoBuild: o.noBuild, Builder: o.builder})
+	if err != nil {
+		return nil, nil, err
+	}
+	return s, res, nil
+}
+
+func buildNames(s *v1alpha1.Sandbox) string {
+	var n []string
+	for _, b := range s.Spec.Build {
+		n = append(n, b.Name)
+	}
+	return strings.Join(n, ", ")
+}
+
+func printResult(w io.Writer, name string, res *sandbox.Result, took time.Duration) {
+	fmt.Fprintf(w, "\n✓ sandbox %s is up in %s (%s)\n", name, res.Namespace, took.Round(time.Second))
+	for _, u := range res.URLs {
+		fmt.Fprintf(w, "  %s\n", u)
+	}
+	if len(res.Login) == 2 {
+		fmt.Fprintf(w, "  log in through Dex as %s, password %s\n", res.Login[0], res.Login[1])
+	}
+	if !res.ExpiresAt.IsZero() {
+		fmt.Fprintf(w, "  deleted in %s, at %s, unless you deploy again or run `k8scmdr extend %s`\n",
+			until(res.ExpiresAt), res.ExpiresAt.Local().Format("Mon 15:04"), name)
+	}
+}
+
+// ago says how long ago t was, to the minute.
+func ago(t time.Time) string {
+	d := time.Since(t).Round(time.Minute)
+	if d <= 0 {
+		return "just now"
+	}
+	return strings.TrimSuffix(d.String(), "0s") + " ago"
+}
+
+// until says how long until t, to the minute.
+func until(t time.Time) string {
+	d := time.Until(t).Round(time.Minute)
+	if d <= 0 {
+		return "now"
+	}
+	return strings.TrimSuffix(d.String(), "0s")
+}
+
+func expandTilde(p string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, rest)
+		}
+	}
+	return p
+}
+
+// defaultSandboxName is <user>-<project>, cut to fit a sandbox name.
+func defaultSandboxName(proj string) string {
+	u := "me"
+	if cu, err := user.Current(); err == nil {
+		u = strings.ToLower(nonLabel.ReplaceAllString(strings.ToLower(cu.Username), "-"))
+	}
+	n := strings.Trim(u+"-"+proj, "-")
+	if len(n) > 20 {
+		n = strings.TrimRight(n[:20], "-")
+	}
+	if core.ValidateName(n) != nil {
+		return proj
+	}
+	return n
+}
+
+func newDeploy() *cobra.Command {
+	var (
+		clusterName, builder string
+		cats, only           []string
+		noBuild              bool
+	)
+	cmd := &cobra.Command{
+		Use:   "deploy NAME",
+		Short: "Rebuild a sandbox's images and deploy it again, as it was last brought up",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			e, done, err := sandboxEnv(ctx, clusterName, cmd.ErrOrStderr(), cats, false)
+			if err != nil {
+				return err
+			}
+			defer done()
+			start := time.Now()
+			res, err := redeploy(ctx, e, args[0], cats, sandbox.Options{NoBuild: noBuild, Only: only, Builder: builder})
+			if err != nil {
+				return err
+			}
+			printResult(cmd.OutOrStdout(), args[0], res, time.Since(start))
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&clusterName, "cluster", "c", "", "cluster (default: your only cluster)")
+	cmd.Flags().StringArrayVar(&cats, "catalogue", nil, "catalogue directory or git URL (repeatable)")
+	cmd.Flags().BoolVar(&noBuild, "no-build", false, "reuse the images the last deploy pushed")
+	cmd.Flags().StringSliceVar(&only, "only", nil, "rebuild only these images and reuse the rest")
+	cmd.Flags().StringVar(&builder, "builder", "", "Dockerfile builder: docker or container")
+	return cmd
+}
+
+func newDown() *cobra.Command {
+	var clusterName string
+	cmd := &cobra.Command{
+		Use:   "down NAME",
+		Short: "Delete a sandbox: its release, namespace, volumes and tenant",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			e, done, err := sandboxEnv(ctx, clusterName, cmd.ErrOrStderr(), nil, false)
+			if err != nil {
+				return err
+			}
+			defer done()
+			if err := sandbox.Down(ctx, e, args[0]); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ sandbox %s is gone\n", args[0])
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&clusterName, "cluster", "c", "", "cluster (default: your only cluster)")
+	return cmd
+}
+
+func newLs() *cobra.Command {
+	var clusterName string
+	cmd := &cobra.Command{
+		Use:   "ls",
+		Short: "List the sandboxes on every cluster",
+		Long: "Lists the sandboxes on every ready cluster, or on one with -c. EXPIRES is\n" +
+			"when the cluster's reaper deletes the sandbox; deploying again or\n" +
+			"`k8scmdr extend` moves it.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := cmd.Context()
+			names := []string{clusterName}
+			if clusterName == "" {
+				var err error
+				if names, err = readyClusters(ctx, cmd.ErrOrStderr()); err != nil {
+					return err
+				}
+			}
+			t := newTable(cmd.OutOrStdout())
+			fmt.Fprintln(t, "CLUSTER\tNAME\tPROJECT\tOWNER\tPHASE\tPODS\tDEPLOYED\tEXPIRES\tPROBLEM")
+			var failed []string
+			for _, name := range names {
+				rows, err := listOn(ctx, name)
+				if err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "%s: %v\n", name, err)
+					failed = append(failed, name)
+					continue
+				}
+				for _, r := range rows {
+					dep, exp := "-", "never"
+					if !r.DeployedAt.IsZero() {
+						dep = ago(r.DeployedAt)
+					}
+					if !r.ExpiresAt.IsZero() {
+						exp = "in " + until(r.ExpiresAt)
+					}
+					fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n", name, r.Name, orDash(r.Project), orDash(r.Owner), r.Phase(), r.Ready, r.Total, dep, exp, orDash(r.Problem))
+				}
+			}
+			if err := t.Flush(); err != nil {
+				return err
+			}
+			if len(failed) > 0 {
+				return fmt.Errorf("could not list %s", strings.Join(failed, ", "))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&clusterName, "cluster", "c", "", "only this cluster")
+	return cmd
+}
+
+// readyClusters names every cluster whose record says it is Ready.
+func readyClusters(ctx context.Context, log io.Writer) ([]string, error) {
+	m, err := newManager(ctx, log)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := m.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, c := range cs {
+		if c.Status.Phase == "Ready" {
+			names = append(names, c.Name)
+		}
+	}
+	return names, nil
+}
+
+func listOn(ctx context.Context, cluster string) ([]sandbox.Row, error) {
+	ce, err := coreEnv(ctx, cluster, io.Discard)
+	if err != nil {
+		return nil, err
+	}
+	defer ce.Close()
+	e := &sandbox.Env{Core: ce, Log: io.Discard}
+	rows, err := sandbox.List(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	return sandbox.Visible(ctx, e, rows)
+}
+
+func newExtend() *cobra.Command {
+	var clusterName string
+	var d time.Duration
+	cmd := &cobra.Command{
+		Use:   "extend NAME",
+		Short: "Keep a sandbox for longer",
+		Long:  "Sets the sandbox to be deleted --for from now, instead of when its ttl runs out.",
+		Example: "  k8scmdr extend tom-myapp\n" +
+			"  k8scmdr extend tom-myapp --for 72h",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if d <= 0 {
+				return errors.New("--for must be positive")
+			}
+			ctx := cmd.Context()
+			e, done, err := sandboxEnv(ctx, clusterName, cmd.ErrOrStderr(), nil, false)
+			if err != nil {
+				return err
+			}
+			defer done()
+			at, err := sandbox.Extend(ctx, e, args[0], d)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "✓ %s is deleted at %s, in %s\n", args[0], at.Local().Format("Mon 2 Jan 15:04"), until(at))
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&clusterName, "cluster", "c", "", "cluster (default: your only cluster)")
+	cmd.Flags().DurationVar(&d, "for", sandbox.DefaultTTL, "how long from now")
+	return cmd
+}
+
+func newStatus() *cobra.Command {
+	var clusterName string
+	cmd := &cobra.Command{
+		Use:   "status NAME",
+		Short: "Show a sandbox's workloads, pods, URLs and recent warnings",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			e, done, err := sandboxEnv(ctx, clusterName, cmd.ErrOrStderr(), nil, false)
+			if err != nil {
+				return err
+			}
+			defer done()
+			return writeStatus(ctx, e, args[0], cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringVarP(&clusterName, "cluster", "c", "", "cluster (default: your only cluster)")
+	return cmd
+}
+
+func newLogs() *cobra.Command {
+	var (
+		clusterName string
+		follow      bool
+		tail        int64
+	)
+	cmd := &cobra.Command{
+		Use:   "logs NAME [POD-PREFIX]",
+		Short: "Stream a sandbox's logs, every pod and container, or those whose name starts with POD-PREFIX",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			e, done, err := sandboxEnv(ctx, clusterName, cmd.ErrOrStderr(), nil, false)
+			if err != nil {
+				return err
+			}
+			defer done()
+			pod := ""
+			if len(args) == 2 {
+				pod = args[1]
+			}
+			return sandbox.Logs(ctx, e, args[0], pod, follow, tail, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringVarP(&clusterName, "cluster", "c", "", "cluster (default: your only cluster)")
+	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "keep streaming")
+	cmd.Flags().Int64Var(&tail, "tail", 50, "lines per container to start from (-1 for all)")
+	return cmd
+}
+
+func writeStatus(ctx context.Context, e *sandbox.Env, name string, w io.Writer) error {
+	st, err := sandbox.Status(ctx, e, name)
+	if err != nil {
+		return err
+	}
+	if urls, err := sandbox.URLs(ctx, e, name); err == nil && len(urls) > 0 {
+		fmt.Fprintf(w, "URLs: %s\n", strings.Join(urls, "  "))
+	}
+	if at, err := sandbox.Expiry(ctx, e, name); err == nil {
+		if at.IsZero() {
+			fmt.Fprintln(w, "Expires: never")
+		} else {
+			fmt.Fprintf(w, "Expires: in %s, at %s (`k8scmdr extend %s` keeps it longer)\n", until(at), at.Local().Format("Mon 2 Jan 15:04"), name)
+		}
+	}
+	fmt.Fprintln(w)
+	t := newTable(w)
+	fmt.Fprintln(t, "WORKLOAD\tREADY")
+	for _, wl := range st.Workloads {
+		state := fmt.Sprintf("%d/%d", wl.Ready, wl.Want)
+		if wl.Failed {
+			state += " failed"
+		} else if wl.Done {
+			state += " done"
+		}
+		fmt.Fprintf(t, "%s/%s\t%s\n", strings.ToLower(wl.Kind), wl.Name, state)
+	}
+	t.Flush()
+	fmt.Fprintln(w)
+	t = newTable(w)
+	fmt.Fprintln(t, "POD\tPHASE\tREADY\tRESTARTS\tPROBLEM")
+	for _, p := range st.Pods {
+		fmt.Fprintf(t, "%s\t%s\t%v\t%d\t%s\n", p.Name, p.Phase, p.Ready, p.Restarts, orDash(p.Problem))
+	}
+	t.Flush()
+	if len(st.Events) > 0 {
+		fmt.Fprintln(w, "\nRecent warnings:")
+		for _, ev := range st.Events {
+			fmt.Fprintf(w, "  %s\n", ev)
+		}
+	}
+	return nil
+}
+
+// redeploy deploys a sandbox again as it was last brought up.
+func redeploy(ctx context.Context, e *sandbox.Env, name string, cats []string, o sandbox.Options) (*sandbox.Result, error) {
+	rec, err := sandbox.Get(ctx, e, name)
+	if apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("no sandbox %s on %s; create it with `k8scmdr up`", name, e.Core.Cluster.Name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	proj, err := openProject(ctx, e, cats, rec.Sandbox.Spec.Project)
+	if err != nil {
+		return nil, err
+	}
+	o.Sandbox, o.SandboxDir, o.Project = rec.Sandbox, rec.SandboxDir, proj
+	if err := ensureGateway(ctx, e, proj, ""); err != nil {
+		return nil, err
+	}
+	return sandbox.Deploy(ctx, e, o)
+}
+
+// clusterNames are the clusters this machine has a kubeconfig for.
+func clusterNames() []string {
+	dir, err := config.Dir()
+	if err != nil {
+		return nil
+	}
+	all, _ := filepath.Glob(filepath.Join(dir, "kubeconfig", "*.yaml"))
+	var names []string
+	for _, p := range all {
+		if !strings.HasSuffix(p, ".vpn.yaml") {
+			names = append(names, strings.TrimSuffix(filepath.Base(p), ".yaml"))
+		}
+	}
+	return names
+}
+
+// tuiBackend drives the TUI's sandbox screens, one connection per cluster.

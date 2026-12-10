@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=../schemas/cluster.schema.json
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Cluster
+metadata:
+  name: dev-euw2
+spec:
+  provider: eks
+  aws:
+    accountId: "123456789012"
+    region: eu-west-2
+    tags:
+      purpose: k8scmdr-dev
+  eks:
+    version: "1.35"
+    network:
+      create: true
+    nodeGroups:
+      - name: general
+        instanceTypes: [m8g.xlarge]
+        min: 1
+        max: 6
+  dns:
+    zone: sbx.example.com
+  # A cluster starts clean: cert-manager, the registry and the reaper.
+  # Everything else is opt-in.
+  #
+  # gateway: none until the first sandbox, which installs its Project's
+  # (say, envoy), else Portus. Set implementation to install one now;
+  # the versions apply to whichever the cluster gets.
+  # gateway:
+  #   implementation: portus   # or envoy
+  #   portus: { version: 0.5.0 }
+  #   envoy: { version: 1.10.0 }
+  #   api: { version: v1.7.0, channel: experimental }
+  #
+  # core: shared servers sandboxes take tenants on, for Projects that wire
+  # them. None unless listed. auth (Dex) is served through the gateway, so
+  # it needs gateway.implementation set.
+  # core:
+  #   postgres: { storage: 50Gi }
+  #   nats: { storage: 20Gi }
+  #   auth: {}
+  limits:
+    maxSandboxes: 20
+    perSandbox: { cpu: "4", memory: 8Gi }

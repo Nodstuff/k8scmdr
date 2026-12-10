@@ -1,0 +1,397 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "description": "Sandbox is one disposable environment for an app.",
+  "properties": {
+    "apiVersion": {
+      "const": "k8scmdr.dev/v1alpha1"
+    },
+    "kind": {
+      "const": "Sandbox"
+    },
+    "metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "annotations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "maxLength": 20,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "additionalProperties": false,
+      "description": "SandboxSpec is what a sandbox should look like.",
+      "properties": {
+        "addons": {
+          "description": "Addons are add-ons to turn on, by name. With a Project these come from\nits catalogue; with a chart they are \u003cname\u003e.enabled toggles.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-kubernetes-list-type": "set"
+        },
+        "build": {
+          "description": "Build lists images to build locally and push before deploying.",
+          "items": {
+            "additionalProperties": false,
+            "description": "ImageBuild describes one image k8scmdr builds locally and pushes to the\ncluster's registry, and where the chart expects its repository and tag.",
+            "properties": {
+              "context": {
+                "default": ".",
+                "description": "Context is the build context directory, relative to the source root.",
+                "type": "string"
+              },
+              "dockerfile": {
+                "default": "Dockerfile",
+                "description": "Dockerfile path, relative to the context.",
+                "type": "string"
+              },
+              "ko": {
+                "additionalProperties": false,
+                "description": "Ko builds a Go main package with ko instead of a Dockerfile: no Docker\ndaemon, and native arm64 on Apple Silicon.",
+                "properties": {
+                  "importPath": {
+                    "description": "ImportPath is the main package, relative to the context, such as\n./cmd/app.",
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "importPath"
+                ],
+                "type": "object"
+              },
+              "name": {
+                "description": "Name identifies the image. With a Project, it must match a Project image.",
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                "type": "string"
+              },
+              "prepare": {
+                "description": "Prepare is a command run in the source directory before the build,\nsuch as [make, dist] to stage files the Dockerfile copies.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "repositoryKey": {
+                "description": "RepositoryKey is the dotted chart values path that receives the pushed\nimage's repository, such as image.repository.",
+                "type": "string"
+              },
+              "tagKey": {
+                "description": "TagKey is the dotted chart values path that receives the pushed tag,\nsuch as image.tag.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array",
+          "x-kubernetes-list-map-keys": [
+            "name"
+          ],
+          "x-kubernetes-list-type": "map"
+        },
+        "chart": {
+          "additionalProperties": false,
+          "description": "Chart points straight at a Helm chart, without a Project.",
+          "properties": {
+            "enable": {
+              "description": "Enable turns on boolean \u003cname\u003e.enabled toggles that already exist in the\nchart's values.yaml. It is the only way a Sandbox changes chart values.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "x-kubernetes-list-type": "set"
+            },
+            "path": {
+              "description": "Path is the chart's directory, relative to the source root. Empty means\nthe root. Ignored for OCI sources.",
+              "type": "string"
+            },
+            "source": {
+              "additionalProperties": false,
+              "description": "Source is where the chart's files come from.",
+              "properties": {
+                "git": {
+                  "additionalProperties": false,
+                  "description": "Git is a remote git repository.",
+                  "properties": {
+                    "ref": {
+                      "default": "main",
+                      "description": "Ref is a branch, tag or commit.",
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "URL of the repository.",
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "oci": {
+                  "additionalProperties": false,
+                  "description": "OCI is a chart in an OCI registry, such as oci://ghcr.io/org/charts/app.",
+                  "properties": {
+                    "ref": {
+                      "description": "Ref is the chart reference, starting with oci://.",
+                      "pattern": "^oci://",
+                      "type": "string"
+                    },
+                    "version": {
+                      "description": "Version of the chart. Empty means the latest.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ref"
+                  ],
+                  "type": "object"
+                },
+                "path": {
+                  "description": "Path is a local directory, such as a checkout of the app's repo.",
+                  "type": "string"
+                }
+              },
+              "type": "object",
+              "x-kubernetes-validations": [
+                {
+                  "message": "set exactly one of path, git and oci",
+                  "rule": "[has(self.path), has(self.git), has(self.oci)].filter(x, x).size() == 1"
+                }
+              ]
+            },
+            "valuesFiles": {
+              "description": "ValuesFiles are layered in order, relative to the source root.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "source"
+          ],
+          "type": "object"
+        },
+        "core": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "CoreBinding is one sandbox's choice for one core service.",
+            "properties": {
+              "data": {
+                "description": "Data is how a tenant's data starts out: seed (default) or clone.",
+                "enum": [
+                  "seed",
+                  "clone"
+                ],
+                "type": "string"
+              },
+              "mode": {
+                "default": "tenant",
+                "description": "Mode is tenant (default), main or own.",
+                "enum": [
+                  "tenant",
+                  "main",
+                  "own"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object",
+            "x-kubernetes-validations": [
+              {
+                "message": "data: clone needs mode: tenant",
+                "rule": "!has(self.data) || self.data != 'clone' || self.mode == 'tenant'"
+              }
+            ]
+          },
+          "description": "Core binds each core service the app uses to a mode. Keys are core\nservice names, such as postgres or nats.",
+          "type": "object"
+        },
+        "owner": {
+          "description": "Owner of the sandbox. Defaults to your tailnet identity.",
+          "type": "string"
+        },
+        "project": {
+          "description": "Project names a saved Project in a catalogue. Use chart instead to\npoint straight at a chart.",
+          "type": "string"
+        },
+        "source": {
+          "additionalProperties": false,
+          "description": "Source replaces the Project's chart source, such as a local checkout of\nthe branch under test. The Project's chart path and values still apply,\nand images build from here.",
+          "properties": {
+            "git": {
+              "additionalProperties": false,
+              "description": "Git is a remote git repository.",
+              "properties": {
+                "ref": {
+                  "default": "main",
+                  "description": "Ref is a branch, tag or commit.",
+                  "type": "string"
+                },
+                "url": {
+                  "description": "URL of the repository.",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "type": "object"
+            },
+            "oci": {
+              "additionalProperties": false,
+              "description": "OCI is a chart in an OCI registry, such as oci://ghcr.io/org/charts/app.",
+              "properties": {
+                "ref": {
+                  "description": "Ref is the chart reference, starting with oci://.",
+                  "pattern": "^oci://",
+                  "type": "string"
+                },
+                "version": {
+                  "description": "Version of the chart. Empty means the latest.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref"
+              ],
+              "type": "object"
+            },
+            "path": {
+              "description": "Path is a local directory, such as a checkout of the app's repo.",
+              "type": "string"
+            }
+          },
+          "type": "object",
+          "x-kubernetes-validations": [
+            {
+              "message": "set exactly one of path, git and oci",
+              "rule": "[has(self.path), has(self.git), has(self.oci)].filter(x, x).size() == 1"
+            }
+          ]
+        },
+        "target": {
+          "additionalProperties": false,
+          "description": "Target is where the sandbox runs.",
+          "properties": {
+            "cluster": {
+              "description": "Cluster is the name of an existing k8scmdr Cluster.",
+              "maxLength": 20,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "dedicated": {
+              "additionalProperties": false,
+              "description": "Dedicated creates a cluster for this sandbox alone.",
+              "properties": {
+                "k3s": {
+                  "additionalProperties": false,
+                  "description": "K3s sizes the box.",
+                  "properties": {
+                    "diskGiB": {
+                      "default": 50,
+                      "description": "DiskGiB is the root volume size.",
+                      "format": "int32",
+                      "minimum": 20,
+                      "type": "integer"
+                    },
+                    "instanceType": {
+                      "default": "m8g.large",
+                      "description": "InstanceType is an arm64 Graviton type, such as m8g.large.",
+                      "pattern": "^[a-z]+[0-9]+g[a-z]*\\.[a-z0-9]+$",
+                      "type": "string"
+                    },
+                    "spot": {
+                      "description": "Spot uses a spot instance.",
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "provider": {
+                  "description": "Provider of the dedicated cluster. Only k3s for now.",
+                  "enum": [
+                    "k3s"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "provider"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object",
+          "x-kubernetes-validations": [
+            {
+              "message": "set exactly one of cluster and dedicated",
+              "rule": "has(self.cluster) != has(self.dedicated)"
+            }
+          ]
+        },
+        "ttl": {
+          "default": "24h",
+          "description": "TTL after which the reaper deletes the sandbox.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "type": "object",
+      "x-kubernetes-validations": [
+        {
+          "message": "set exactly one of project and chart",
+          "rule": "has(self.project) != has(self.chart)"
+        },
+        {
+          "message": "source overrides a Project's chart source; with chart, set chart.source instead",
+          "rule": "!has(self.source) || has(self.project)"
+        }
+      ]
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "Sandbox",
+  "type": "object",
+  "x-kubernetes-validations": [
+    {
+      "message": "metadata.name must be at most 20 characters, so generated hostnames stay under the 63-character DNS label limit",
+      "rule": "self.metadata.name.size() \u003c= 20"
+    },
+    {
+      "message": "metadata.name must be a DNS label: lowercase letters, digits and dashes",
+      "rule": "self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')"
+    }
+  ]
+}

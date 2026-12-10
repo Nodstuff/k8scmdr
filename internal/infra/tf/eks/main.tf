@@ -1,0 +1,179 @@
+locals {
+  # Every AWS name is prefixed, so a cluster can never collide with resources
+  # someone else made in the same account (IAM roles, log groups, the VPC).
+  aws_name = "k8scmdr-${var.name}"
+
+  # var.tags comes from k8scmdr (config defaults + spec.aws.tags, resolved);
+  # the k8scmdr.dev/* keys always win.
+  tags = merge(var.tags, {
+    "k8scmdr.dev/cluster" = var.name
+    "k8scmdr.dev/owner"   = var.owner
+    "k8scmdr.dev/managed" = "true"
+  })
+
+  azs = slice(data.aws_availability_zones.available.names, 0, 2)
+
+  # Node bootstrap, merged by nodeadm into its defaults:
+  #  - containerd reads per-registry hosts.toml files from /etc/containerd/certs.d;
+  #  - registry_host is redirected to the in-cluster registry on the node itself,
+  #    so pods use the same image name the laptop pushed to (see M2).
+  nodeadm_config = <<-YAML
+    apiVersion: node.eks.aws/v1alpha1
+    kind: NodeConfig
+    spec:
+      containerd:
+        config: |
+          [plugins."io.containerd.cri.v1.images".registry]
+          config_path = "/etc/containerd/certs.d"
+  YAML
+
+  hosts_toml_script = <<-SH
+    #!/bin/bash
+    set -euo pipefail
+    mkdir -p /etc/containerd/certs.d/${var.registry_host}
+    cat > /etc/containerd/certs.d/${var.registry_host}/hosts.toml <<'TOML'
+    server = "https://${var.registry_host}"
+
+    [host."${var.registry_mirror}"]
+      capabilities = ["pull", "resolve"]
+    TOML
+  SH
+}
+
+data "aws_availability_zones" "available" {
+  state = "available"
+}
+
+module "vpc" {
+  source  = "terraform-aws-modules/vpc/aws"
+  version = "~> 6.0"
+
+  name = local.aws_name
+  cidr = var.vpc_cidr
+  azs  = local.azs
+
+  private_subnets = [for i, _ in local.azs : cidrsubnet(var.vpc_cidr, 4, i)]
+  public_subnets  = [for i, _ in local.azs : cidrsubnet(var.vpc_cidr, 8, 48 + i)]
+
+  # One NAT gateway, not one per AZ: this is a dev cluster.
+  enable_nat_gateway = true
+  single_nat_gateway = true
+
+  public_subnet_tags  = { "kubernetes.io/role/elb" = 1 }
+  private_subnet_tags = { "kubernetes.io/role/internal-elb" = 1 }
+}
+
+module "eks" {
+  source  = "terraform-aws-modules/eks/aws"
+  version = "~> 21.0"
+
+  name               = local.aws_name
+  kubernetes_version = var.kubernetes_version
+
+  vpc_id     = module.vpc.vpc_id
+  subnet_ids = module.vpc.private_subnets
+
+  # The API is always reachable privately, which is how the cluster's VPN
+  # reaches it; the public endpoint is open only until a machine has joined.
+  endpoint_private_access      = true
+  endpoint_public_access       = var.endpoint_public_access
+  endpoint_public_access_cidrs = var.endpoint_public_access_cidrs
+
+  # Whoever runs `k8scmdr cluster up` gets cluster-admin.
+  enable_cluster_creator_admin_permissions = true
+
+  # spec.access.roles: more IAM roles, such as CI's, as cluster-admin.
+  # Which sandboxes each may change is the ownership policy's business.
+  access_entries = {
+    for arn in var.access_roles : arn => {
+      principal_arn = arn
+      policy_associations = {
+        admin = {
+          policy_arn   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+          access_scope = { type = "cluster" }
+        }
+      }
+    }
+  }
+
+  addons = {
+    coredns                = {}
+    kube-proxy             = {}
+    vpc-cni                = { before_compute = true }
+    eks-pod-identity-agent = { before_compute = true }
+
+    # Volumes for the platform (Zot) and core services. The default
+    # StorageClass is gp3; volumes carry the cluster's tags.
+    aws-ebs-csi-driver = {
+      pod_identity_association = [{
+        role_arn        = module.ebs_csi_pod_identity.iam_role_arn
+        service_account = "ebs-csi-controller-sa"
+      }]
+      configuration_values = jsonencode({
+        defaultStorageClass = { enabled = true }
+        controller          = { extraVolumeTags = local.tags }
+      })
+    }
+  }
+
+  eks_managed_node_groups = {
+    for ng in var.node_groups : ng.name => {
+      ami_type = "AL2023_ARM_64_STANDARD"
+      # Keep the AMI the group was created with. The module's default moves
+      # to the newest release on every apply, which replaces every node.
+      use_latest_ami_release_version = false
+
+      # One AZ: core services and the registry keep their data on EBS
+      # volumes, which cannot follow a pod to another zone.
+      subnet_ids     = [module.vpc.private_subnets[0]]
+      instance_types = ng.instance_types
+      capacity_type  = ng.spot ? "SPOT" : "ON_DEMAND"
+      min_size       = ng.min
+      max_size       = ng.max
+      desired_size   = ng.min
+
+      # default_tags never reach a launch template's tag_specifications, so
+      # without this the instances, volumes and ENIs would be untagged.
+      launch_template_tags = local.tags
+
+      cloudinit_pre_nodeadm = [
+        {
+          content_type = "application/node.eks.aws"
+          content      = local.nodeadm_config
+        },
+        {
+          content_type = "text/x-shellscript; charset=\"us-ascii\""
+          content      = local.hosts_toml_script
+        },
+      ]
+    }
+  }
+}
+
+module "ebs_csi_pod_identity" {
+  source  = "terraform-aws-modules/eks-pod-identity/aws"
+  version = "~> 2.0"
+
+  name                      = "${local.aws_name}-ebs-csi"
+  attach_aws_ebs_csi_policy = true
+}
+
+# DNS-01 for the wildcard certificate: cert-manager may write TXT records in
+# the cluster's zone only. Created once the zone exists in Route53.
+module "cert_manager_pod_identity" {
+  source  = "terraform-aws-modules/eks-pod-identity/aws"
+  version = "~> 2.0"
+  count   = var.hosted_zone_id == "" ? 0 : 1
+
+  name                          = "${local.aws_name}-cert-manager"
+  attach_cert_manager_policy    = true
+  cert_manager_hosted_zone_arns = ["arn:aws:route53:::hostedzone/${var.hosted_zone_id}"]
+
+  associations = {
+    cert-manager = {
+      cluster_name    = module.eks.cluster_name
+      namespace       = "cert-manager"
+      service_account = "cert-manager"
+    }
+  }
+}

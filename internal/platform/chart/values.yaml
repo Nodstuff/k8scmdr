@@ -1,0 +1,32 @@
+# Set by k8scmdr; see internal/platform.
+cluster: ""
+zone: ""
+# ownership: who may change every sandbox, not only their own.
+ownership:
+  admins: []
+# gateway: the Gateway API implementation (envoy or portus), and the Service
+# every sandbox name resolves to. Empty until the cluster has one.
+gateway:
+  implementation: ""
+  service: ""
+# tls: issue *.<cluster>.<zone> with Let's Encrypt DNS-01 on Route53 and
+# serve HTTPS on the gateway. Needs the zone delegated to Route53.
+tls:
+  enabled: false
+  email: ""
+  hostedZoneID: ""
+  region: ""
+  # staging avoids Let's Encrypt rate limits while testing.
+  staging: false
+# vpn: a WireGuard server behind an internet-facing NLB (UDP), plus a DNS
+# server on the tunnel that answers *.<cluster>.<zone> with the gateway.
+# Peers live in the Secret k8scmdr manages, never in Helm.
+vpn:
+  enabled: false
+  port: 51820
+  # Server address on the tunnel, with the client network's prefix length.
+  address: 10.99.0.1/24
+  cidr: 10.99.0.0/24
+  sourceRanges: []
+  # AWS tags for the load balancer, as k=v,k=v.
+  tags: ""

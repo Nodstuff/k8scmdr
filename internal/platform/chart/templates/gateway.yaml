@@ -1,0 +1,102 @@
+{{- $domain := printf "%s.%s" .Values.cluster .Values.zone }}
+{{- if .Values.gateway.implementation }}
+{{- $envoy := eq .Values.gateway.implementation "envoy" }}
+{{- if $envoy }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: k8scmdr
+  namespace: {{ .Release.Namespace }}
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        # A fixed name, so DNS can point at it. Not a LoadBalancer: the
+        # in-tree AWS provider would create a public Classic ELB.
+        name: k8scmdr-gateway
+        type: ClusterIP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: k8scmdr
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: k8scmdr
+    namespace: {{ .Release.Namespace }}
+{{- else }}
+# Portus names its dataplane Service after the Gateway's UID, so DNS points
+# at this one instead: same pods, a name that never changes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8scmdr-gateway
+  namespace: {{ .Release.Namespace }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/managed-by: portus-gateway
+    app.kubernetes.io/component: dataplane
+    gateway.portus.dev/name: sandboxes
+    gateway.portus.dev/namespace: {{ .Release.Namespace }}
+  ports:
+    - name: tcp-80
+      port: 80
+      targetPort: 80
+    {{- if .Values.tls.enabled }}
+    - name: tcp-443
+      port: 443
+      targetPort: 443
+    {{- end }}
+{{- end }}
+---
+# Every sandbox's HTTPRoutes attach here, as <name>.<cluster>.<zone>.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: sandboxes
+  namespace: {{ .Release.Namespace }}
+spec:
+  gatewayClassName: {{ if $envoy }}k8scmdr{{ else }}portus-gateway{{ end }}
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: {{ printf "*.%s" $domain | quote }}
+      allowedRoutes:
+        namespaces: { from: All }
+    {{- if .Values.tls.enabled }}
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: {{ printf "*.%s" $domain | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: wildcard-tls
+      allowedRoutes:
+        namespaces: { from: All }
+    {{- end }}
+---
+# The registry under the same name pods pull from, so a laptop on the VPN
+# pushes registry.<cluster>.<zone>/<repo>:<tag> and pods pull exactly that.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: registry
+  namespace: {{ .Release.Namespace }}
+spec:
+  parentRefs:
+    - name: sandboxes
+  hostnames: [{{ printf "registry.%s" $domain | quote }}]
+  rules:
+    - backendRefs:
+        - name: zot
+          port: 5000
+      # Layer uploads can take minutes; Envoy's default is 15s.
+      timeouts: { request: 0s }
+{{- end }}

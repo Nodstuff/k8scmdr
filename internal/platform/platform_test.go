@@ -1,0 +1,200 @@
+package platform
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+)
+
+func TestComponentsOrderAndPins(t *testing.T) {
+	var names []string
+	for _, c := range Components(Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: portus}) {
+		names = append(names, c.Release)
+		if c.Chart != "" && c.Version == "" {
+			t.Errorf("%s: chart is not pinned", c.Release)
+		}
+	}
+	// CRDs (cert-manager, the gateway) before the objects that use them.
+	if got := strings.Join(names, ","); got != "cert-manager,portus-gateway,zot,k8scmdr-platform" {
+		t.Fatalf("order = %s", got)
+	}
+}
+
+func TestZotListensOnTheMirrorNodePort(t *testing.T) {
+	for _, c := range Components(Options{}) {
+		if c.Release != "zot" {
+			continue
+		}
+		svc := c.Values["service"].(map[string]any)
+		if svc["nodePort"] != RegistryNodePort || svc["type"] != "NodePort" {
+			t.Fatalf("zot service = %v; nodes pull from localhost:%d", svc, RegistryNodePort)
+		}
+		return
+	}
+	t.Fatal("no zot component")
+}
+
+func render(t *testing.T, o Options) string {
+	t.Helper()
+	for _, c := range Components(o) {
+		if c.Release == "k8scmdr-platform" {
+			out, err := Render(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+	}
+	t.Fatal("no k8scmdr-platform component")
+	return ""
+}
+
+func TestPlatformChartWithoutTLS(t *testing.T) {
+	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: portus})
+	for _, want := range []string{`hostname: "*.dev.sbx.example.com"`, "type: ClusterIP", "gatewayClassName: portus-gateway"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"type: LoadBalancer", "kind: Certificate", "protocol: HTTPS"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("unexpected %q: a LoadBalancer here would be a public ELB", unwanted)
+		}
+	}
+}
+
+func TestPlatformChartWithTLS(t *testing.T) {
+	out := render(t, Options{
+		Cluster: "dev",
+		Zone:    "sbx.example.com",
+		Gateway: portus,
+		TLS:     &TLSOptions{Email: "ops@example.com", HostedZoneID: "Z123", Region: "eu-west-2", Staging: true},
+	})
+	for _, want := range []string{
+		"kind: Certificate",
+		`- "*.dev.sbx.example.com"`,
+		"protocol: HTTPS",
+		"acme-staging-v02",
+		`hostedZoneID: "Z123"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
+func TestPlatformChartWithVPN(t *testing.T) {
+	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: portus, VPN: &VPNOptions{
+		Port: 51820, Address: "10.99.0.1/24", CIDR: "10.99.0.0/24",
+		SourceRanges: []string{"203.0.113.0/24"},
+		Tags:         map[string]string{"owner": "me", "team": "eng"},
+	}})
+	for _, want := range []string{
+		"type: LoadBalancer", "protocol: UDP", "externalTrafficPolicy: Local",
+		`aws-load-balancer-type: nlb`,
+		`aws-load-balancer-additional-resource-tags: "owner=me,team=eng"`,
+		`loadBalancerSourceRanges: ["203.0.113.0/24"]`,
+		`name regex (.*\.)?dev\.sbx\.example\.com\.?$ k8scmdr-gateway.k8scmdr-system.svc.cluster.local.`,
+		"secretName: k8scmdr-wireguard",
+		"name: k8scmdr-gateway", // the fixed Service name DNS points at
+		"gatewayClassName: portus-gateway",
+		"gateway.portus.dev/name: sandboxes",
+		`hostnames: ["registry.dev.sbx.example.com"]`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
+func TestWithPodDNS(t *testing.T) {
+	base := ".:53 {\n    forward . /etc/resolv.conf\n}\n"
+	gw := GatewayServiceFQDN(v1alpha1.GatewayPortus)
+	once := WithPodDNS(base, "dev.sbx.example.com", gw)
+	if !strings.Contains(once, "dev.sbx.example.com:53 {") || !strings.HasPrefix(once, ".:53 {") {
+		t.Fatalf("block missing:\n%s", once)
+	}
+	if twice := WithPodDNS(once, "dev.sbx.example.com", gw); twice != once {
+		t.Fatalf("not idempotent:\n%s\n---\n%s", once, twice)
+	}
+	moved := WithPodDNS(once, "other.sbx.example.com", gw)
+	if strings.Contains(moved, "dev.sbx.example.com") || strings.Count(moved, "k8scmdr (end)") != 1 {
+		t.Fatalf("old block kept:\n%s", moved)
+	}
+}
+
+var portus = GatewayFor(&v1alpha1.Cluster{}, v1alpha1.GatewayPortus)
+
+func TestGatewayFor(t *testing.T) {
+	if portus.Version != PortusVersion || portus.APIVersion != GatewayAPIVersion || portus.APIChannel != "experimental" {
+		t.Errorf("portus = %+v", portus)
+	}
+	if g := GatewayFor(&v1alpha1.Cluster{}, v1alpha1.GatewayEnvoy); g.Version != EnvoyVersion || g.APIVersion != "" {
+		t.Errorf("envoy leaves the CRDs to its chart: %+v", g)
+	}
+	pinned := &v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Gateway: &v1alpha1.GatewaySpec{
+		Portus: &v1alpha1.GatewayChart{Version: "0.5.0"},
+		API:    &v1alpha1.GatewayAPISpec{Version: "v1.7.0"},
+	}}}
+	if g := GatewayFor(pinned, v1alpha1.GatewayPortus); g.Version != "0.5.0" || g.APIVersion != "v1.7.0" || g.APIChannel != "experimental" {
+		t.Errorf("pinned = %+v", g)
+	}
+	if g := GatewayFor(pinned, v1alpha1.GatewayEnvoy); g.Version != EnvoyVersion || g.APIVersion != "v1.7.0" {
+		t.Errorf("pinned envoy = %+v", g)
+	}
+}
+
+func TestPickGateway(t *testing.T) {
+	for _, c := range []struct {
+		installed, want, got v1alpha1.GatewayImplementation
+		install, err         bool
+	}{
+		{"", "", v1alpha1.GatewayPortus, true, false},
+		{"", "envoy", "envoy", true, false},
+		{"envoy", "", "envoy", false, false},
+		{"envoy", "envoy", "envoy", false, false},
+		{"portus", "envoy", "", false, true},
+	} {
+		got, install, err := pickGateway(c.installed, c.want)
+		if got != c.got || install != c.install || (err != nil) != c.err {
+			t.Errorf("pickGateway(%q, %q) = %q, %v, %v", c.installed, c.want, got, install, err)
+		}
+	}
+}
+
+func TestCleanClusterHasNoGateway(t *testing.T) {
+	var names []string
+	for _, c := range Components(Options{Cluster: "dev", Zone: "sbx.example.com"}) {
+		names = append(names, c.Release)
+	}
+	if got := strings.Join(names, ","); got != "cert-manager,zot,k8scmdr-platform" {
+		t.Errorf("order = %s", got)
+	}
+	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", VPN: &VPNOptions{Port: 51820, Address: "10.99.0.1/24", CIDR: "10.99.0.0/24"}})
+	for _, unwanted := range []string{"kind: Gateway", "kind: HTTPRoute", "rewrite stop", "envoy", "portus"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("a clean cluster renders %q", unwanted)
+		}
+	}
+}
+
+func TestPlatformChartWithEnvoy(t *testing.T) {
+	envoy := GatewayFor(&v1alpha1.Cluster{}, v1alpha1.GatewayEnvoy)
+	var names []string
+	for _, c := range Components(Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: envoy}) {
+		names = append(names, c.Release)
+	}
+	if got := strings.Join(names, ","); got != "cert-manager,envoy-gateway,zot,k8scmdr-platform" {
+		t.Errorf("order = %s", got)
+	}
+	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: envoy, VPN: &VPNOptions{Port: 51820, Address: "10.99.0.1/24", CIDR: "10.99.0.0/24"}})
+	for _, want := range []string{"kind: EnvoyProxy", "gatewayClassName: k8scmdr", "k8scmdr-gateway.envoy-gateway-system.svc.cluster.local."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(out, "portus") {
+		t.Error("an Envoy cluster renders Portus objects")
+	}
+}

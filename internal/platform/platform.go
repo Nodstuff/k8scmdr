@@ -1,0 +1,453 @@
+// Package platform installs the fixed layer every k8scmdr cluster runs:
+// cert-manager, Envoy Gateway, the Zot registry and k8scmdr's own objects
+// (the sandboxes Gateway and, once DNS is delegated, the wildcard
+// certificate). Every component is a pinned Helm chart, upgraded or installed
+// in order, so running it again converges.
+package platform
+
+import (
+	"context"
+	"embed"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+	"github.com/Nodstuff/k8scmdr/internal/vpn"
+)
+
+//go:embed chart chart/templates/*.yaml
+var chartFS embed.FS
+
+// Namespace holds k8scmdr's own objects and the registry.
+const Namespace = "k8scmdr-system"
+
+const (
+	// ReaperConfigMap, in Namespace, holds the Cluster record the reaper
+	// reads to reach the core; ReaperClusterKey is its key.
+	ReaperConfigMap  = "k8scmdr-reaper-cluster"
+	ReaperClusterKey = "cluster.yaml"
+)
+
+// Gateway is the shared Gateway in Namespace that sandbox HTTPRoutes attach to.
+const Gateway = "sandboxes"
+
+// RegistryNodePort is where each node's containerd finds Zot; the eks
+// module's hosts.toml points registry.<cluster>.<zone> at localhost on it.
+const RegistryNodePort = 30500
+
+// Options describe the cluster being bootstrapped.
+type Options struct {
+	Cluster string
+	Zone    string
+	// RegistryStorage is the size of Zot's volume, such as "50Gi".
+	RegistryStorage string
+	// TLS, if set, issues the wildcard certificate with DNS-01 on Route53.
+	TLS *TLSOptions
+	// VPN, if set, runs the WireGuard server. Its Secret must exist first;
+	// see vpn.Server.Ensure.
+	VPN *VPNOptions
+	// Gateway is the Gateway API implementation, if the cluster has one
+	// yet; see GatewayFor.
+	Gateway GatewayOptions
+	// Admins may change every sandbox; see sandbox.Admins.
+	Admins []string
+}
+
+// VPNOptions configure the WireGuard server.
+type VPNOptions struct {
+	Port int32
+	// Address is the server's tunnel address with the client prefix, such
+	// as 10.99.0.1/24; CIDR is the client network.
+	Address, CIDR string
+	SourceRanges  []string
+	// Tags go on the load balancer.
+	Tags map[string]string
+}
+
+// TLSOptions configure the Let's Encrypt wildcard certificate.
+type TLSOptions struct {
+	Email        string
+	HostedZoneID string
+	Region       string
+	Staging      bool
+}
+
+// Component is one Helm release.
+type Component struct {
+	Release   string
+	Namespace string
+	// Chart is an oci:// reference, a chart name in RepoURL, or empty for
+	// an embedded chart: Files, or else the k8scmdr-platform chart.
+	Chart   string
+	RepoURL string
+	Version string
+	// Files is an embedded chart, with Chart.yaml at its root.
+	Files  fs.FS
+	Values map[string]any
+}
+
+// Components lists the releases in install order: CRDs before the objects
+// that use them.
+func Components(o Options) []Component {
+	storage := o.RegistryStorage
+	if storage == "" {
+		storage = "50Gi"
+	}
+	own := map[string]any{
+		"cluster":   o.Cluster,
+		"zone":      o.Zone,
+		"gateway":   o.Gateway.values(),
+		"ownership": map[string]any{"admins": o.Admins},
+	}
+	if o.TLS != nil {
+		own["tls"] = map[string]any{
+			"enabled":      true,
+			"email":        o.TLS.Email,
+			"hostedZoneID": o.TLS.HostedZoneID,
+			"region":       o.TLS.Region,
+			"staging":      o.TLS.Staging,
+		}
+	}
+	if v := o.VPN; v != nil {
+		var tags []string
+		for _, k := range slices.Sorted(maps.Keys(v.Tags)) {
+			tags = append(tags, k+"="+v.Tags[k])
+		}
+		own["vpn"] = map[string]any{
+			"enabled": true, "port": v.Port, "address": v.Address, "cidr": v.CIDR,
+			"sourceRanges": v.SourceRanges, "tags": strings.Join(tags, ","),
+			"interfaceVersion": vpn.InterfaceVersion,
+		}
+	}
+	var gateway []Component
+	if o.Gateway.Implementation != "" {
+		gateway = append(gateway, o.Gateway.component())
+	}
+	return slices.Concat([]Component{
+		{
+			Release:   "cert-manager",
+			Namespace: "cert-manager",
+			Chart:     "oci://quay.io/jetstack/charts/cert-manager",
+			Version:   "v1.21.3",
+			Values: map[string]any{
+				"crds": map[string]any{"enabled": true},
+				// The wildcard's Issuer is namespaced, and cert-manager gives
+				// only ClusterIssuers the pod's AWS role unless told to.
+				"extraArgs": []any{"--issuer-ambient-credentials"},
+			},
+		},
+	}, gateway, []Component{
+		{
+			Release:   "zot",
+			Namespace: Namespace,
+			Chart:     "zot",
+			RepoURL:   "https://zotregistry.dev/helm-charts",
+			Version:   "0.2.0",
+			Values: map[string]any{
+				"service":     map[string]any{"type": "NodePort", "nodePort": RegistryNodePort},
+				"persistence": true,
+				"pvc":         map[string]any{"storage": storage},
+				"mountConfig": true,
+				"configFiles": map[string]any{"config.json": zotConfig},
+			},
+		},
+		{
+			Release:   "k8scmdr-platform",
+			Namespace: Namespace,
+			Values:    own,
+		},
+	})
+}
+
+// zotConfig keeps images on the volume and collects garbage; there is no
+// auth because Zot is reachable only inside the cluster and on each node's
+// localhost.
+const zotConfig = `{
+  "storage": { "rootDirectory": "/var/lib/registry", "gc": true, "dedupe": true },
+  "http": { "address": "0.0.0.0", "port": "5000" },
+  "log": { "level": "info" }
+}`
+
+// Installer applies Components to one cluster.
+type Installer struct {
+	// Kubeconfig is the path of the cluster's kubeconfig.
+	Kubeconfig string
+	// CacheDir holds downloaded charts and repository indexes.
+	CacheDir string
+	Timeout  time.Duration
+	Log      io.Writer
+}
+
+// Install upgrades or installs every component in order.
+func (in *Installer) Install(ctx context.Context, o Options) error {
+	return in.Apply(ctx, Components(o)...)
+}
+
+// Apply upgrades or installs each component in order, waiting for each to
+// be ready before the next.
+func (in *Installer) Apply(ctx context.Context, cs ...Component) error {
+	for _, c := range cs {
+		start := time.Now()
+		fmt.Fprintf(in.log(), "platform: %s %s…\n", c.Release, c.Version)
+		if err := in.apply(ctx, c); err != nil {
+			return fmt.Errorf("%s: %w", c.Release, err)
+		}
+		fmt.Fprintf(in.log(), "platform: %s ready (%s)\n", c.Release, time.Since(start).Round(time.Second))
+	}
+	return nil
+}
+
+func (in *Installer) log() io.Writer {
+	if in.Log == nil {
+		return io.Discard
+	}
+	return in.Log
+}
+
+// PlatformChart is the embedded k8scmdr-platform chart.
+func PlatformChart() fs.FS {
+	sub, err := fs.Sub(chartFS, "chart")
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}
+
+// extractChart writes the chart in fsys to dir.
+func extractChart(fsys fs.FS, dir string) error {
+	return fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(dir, path)
+		if d.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		data, err := fs.ReadFile(fsys, path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, data, 0o644)
+	})
+}
+
+// ForClusters adapts the Installer to cluster.Platform: one Installer per
+// cluster, built from its record.
+type ForClusters struct {
+	CacheDir    string
+	Log         io.Writer
+	ACMEEmail   string
+	ACMEStaging bool
+}
+
+// Installer is the Helm installer for the cluster behind kubeconfig.
+func (f ForClusters) Installer(kubeconfig string) *Installer {
+	return &Installer{Kubeconfig: kubeconfig, CacheDir: filepath.Join(f.CacheDir, "helm"), Log: f.Log}
+}
+
+// Install installs the platform on c: the gateway only if the cluster
+// already runs one or c's spec names one.
+func (f ForClusters) Install(ctx context.Context, c *v1alpha1.Cluster, kubeconfig string) error {
+	k, err := kubeClient(kubeconfig)
+	if err != nil {
+		return err
+	}
+	impl, err := InstalledGateway(ctx, k)
+	if err != nil {
+		return err
+	}
+	if g := c.Spec.Gateway; g != nil && g.Implementation != "" {
+		if impl, _, err = pickGateway(impl, g.Implementation); err != nil {
+			return fmt.Errorf("spec.gateway.implementation: %w", err)
+		}
+	}
+	return f.install(ctx, c, kubeconfig, k, impl, false)
+}
+
+// EnsureGateway makes sure c runs a gateway that suits want ("" for any),
+// installing one if it has none yet. It returns the implementation and
+// whether it was installed just now.
+func (f ForClusters) EnsureGateway(ctx context.Context, c *v1alpha1.Cluster, kubeconfig string, want v1alpha1.GatewayImplementation) (v1alpha1.GatewayImplementation, bool, error) {
+	k, err := kubeClient(kubeconfig)
+	if err != nil {
+		return "", false, err
+	}
+	installed, err := InstalledGateway(ctx, k)
+	if err != nil {
+		return "", false, err
+	}
+	impl, install, err := pickGateway(installed, want)
+	if err != nil || !install {
+		return impl, false, err
+	}
+	return impl, true, f.install(ctx, c, kubeconfig, k, impl, true)
+}
+
+// install applies the platform with gateway impl ("" for none). With
+// gatewayOnly it applies just what the gateway changes: the Gateway API
+// CRDs, the implementation and the k8scmdr-platform chart.
+func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfig string, k kubernetes.Interface, impl v1alpha1.GatewayImplementation, gatewayOnly bool) error {
+	o := Options{Cluster: c.Name, Zone: c.Spec.DNS.Zone, Admins: admins(c)}
+	if impl != "" {
+		o.Gateway = GatewayFor(c, impl)
+		if err := o.Gateway.validate(); err != nil {
+			return err
+		}
+		if v := o.Gateway.APIVersion; v != "" {
+			if err := f.applyGatewayAPI(ctx, kubeconfig, v, o.Gateway.APIChannel); err != nil {
+				return fmt.Errorf("Gateway API %s %s: %w", v, o.Gateway.APIChannel, err)
+			}
+		}
+	}
+	if c.Status.HostedZoneID != "" {
+		o.TLS = &TLSOptions{
+			Email:        f.ACMEEmail,
+			HostedZoneID: c.Status.HostedZoneID,
+			Region:       c.Spec.AWS.Region,
+			Staging:      f.ACMEStaging,
+		}
+	}
+	if v := c.Spec.VPN; v != nil {
+		vo, err := ensureVPN(ctx, kubeconfig, v)
+		if err != nil {
+			return fmt.Errorf("vpn: %w", err)
+		}
+		if c.Spec.AWS != nil {
+			vo.Tags = c.Spec.AWS.Tags
+		}
+		o.VPN = vo
+	}
+	cs := Components(o)
+	if gatewayOnly {
+		cs = slices.DeleteFunc(cs, func(c Component) bool {
+			return c.Release != o.Gateway.component().Release && c.Release != "k8scmdr-platform"
+		})
+	}
+	if err := f.Installer(kubeconfig).Apply(ctx, cs...); err != nil {
+		return err
+	}
+	if impl == "" {
+		return nil
+	}
+	domain := c.Name + "." + c.Spec.DNS.Zone
+	if err := ensurePodDNS(ctx, k, domain, GatewayServiceFQDN(impl)); err != nil {
+		return fmt.Errorf("pod DNS: %w", err)
+	}
+	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	fmt.Fprintf(f.log(), "platform: waiting for *.%s to resolve to the gateway…\n", domain)
+	if err := waitGatewayDNS(ctx, cfg, k, domain, impl, c.Spec.VPN != nil, 5*time.Minute); err != nil {
+		return err
+	}
+	fmt.Fprintf(f.log(), "platform: *.%s resolves to the gateway (%s)\n", domain, time.Since(start).Round(time.Second))
+	return nil
+}
+
+// applyGatewayAPI applies the Gateway API CRDs before the controller
+// starts, so it sees the version the spec asks for.
+func (f ForClusters) applyGatewayAPI(ctx context.Context, kubeconfig, version, channel string) error {
+	start := time.Now()
+	fmt.Fprintf(f.log(), "platform: gateway-api %s (%s)…\n", version, channel)
+	manifest, err := gatewayAPIManifest(ctx, f.CacheDir, version, channel)
+	if err != nil {
+		return err
+	}
+	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	if err != nil {
+		return err
+	}
+	d, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	n, err := applyGatewayAPI(ctx, d, manifest)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(f.log(), "platform: gateway-api %s ready, %d CRDs (%s)\n", version, n, time.Since(start).Round(time.Second))
+	return nil
+}
+
+func (f ForClusters) log() io.Writer {
+	if f.Log == nil {
+		return io.Discard
+	}
+	return f.Log
+}
+
+func kubeClient(kubeconfig string) (kubernetes.Interface, error) {
+	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	return kubernetes.NewForConfig(cfg)
+}
+
+// ensureVPN creates the platform namespace and the WireGuard Secret, which
+// the chart mounts but k8scmdr owns.
+func ensureVPN(ctx context.Context, kubeconfig string, v *v1alpha1.VPNSpec) (*VPNOptions, error) {
+	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	k, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace}}
+	if _, err := k.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return nil, err
+	}
+	s := &vpn.Server{Kube: k, Namespace: Namespace, CIDR: v.ClientCIDR}
+	if s.CIDR == "" {
+		s.CIDR = "10.99.0.0/24"
+	}
+	if _, err := s.Ensure(ctx); err != nil {
+		return nil, err
+	}
+	if _, err := s.ApplyInterface(ctx); err != nil {
+		return nil, fmt.Errorf("restarting the VPN server for new interface settings: %w", err)
+	}
+	addr, err := s.ServerAddress()
+	if err != nil {
+		return nil, err
+	}
+	port := v.Port
+	if port == 0 {
+		port = vpn.ListenPort
+	}
+	return &VPNOptions{Port: port, Address: addr.String(), CIDR: s.CIDR, SourceRanges: v.SourceRanges}, nil
+}
+
+// Teardown empties c before destroy.
+func (f ForClusters) Teardown(ctx context.Context, _ *v1alpha1.Cluster, kubeconfig string) error {
+	return f.Installer(kubeconfig).Teardown(ctx)
+}
+
+// admins are c's admins, its owner included; sandbox.Admins is the same
+// list, which platform cannot import.
+func admins(c *v1alpha1.Cluster) []string {
+	out := slices.Clone(c.Spec.Admins)
+	if c.Spec.Owner != "" && !slices.Contains(out, c.Spec.Owner) {
+		out = append(out, c.Spec.Owner)
+	}
+	slices.Sort(out)
+	return out
+}

@@ -1,0 +1,81 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: k8scmdr-reaper
+  namespace: {{ .Release.Namespace }}
+---
+# The reaper deletes whole sandboxes: their namespaces, whatever their
+# releases made, and their tenants' records in the core. It may read and
+# delete anything, but writes only namespaces' expiry, secrets (Helm's
+# release records, the NATS accounts) and pods (to nudge NATS to reload).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k8scmdr-reaper
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: [get, list, watch, delete, deletecollection]
+  - apiGroups: [""]
+    resources: [namespaces, secrets, pods]
+    verbs: [update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: k8scmdr-reaper
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: k8scmdr-reaper
+subjects:
+  - kind: ServiceAccount
+    name: k8scmdr-reaper
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ required "configMap" .Values.configMap }}
+  namespace: {{ .Release.Namespace }}
+data:
+  cluster.yaml: {{ required "clusterYAML" .Values.clusterYAML | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8scmdr-reaper
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/name: k8scmdr-reaper }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: k8scmdr-reaper }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: k8scmdr-reaper }
+      annotations:
+        k8scmdr.dev/cluster: {{ .Values.clusterYAML | sha256sum | trunc 16 | quote }}
+    spec:
+      serviceAccountName: k8scmdr-reaper
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: reaper
+          image: {{ required "image" .Values.image | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }

@@ -1,0 +1,456 @@
+package cluster
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+	"github.com/Nodstuff/k8scmdr/internal/infra"
+	"github.com/Nodstuff/k8scmdr/internal/state"
+)
+
+type fakeRunner struct {
+	applied, destroyed []map[string]any
+	backends           []infra.Backend
+	applyErr           error
+	destroyErr         error
+}
+
+func (f *fakeRunner) Apply(_ context.Context, vars map[string]any) (map[string]string, error) {
+	f.applied = append(f.applied, vars)
+	if f.applyErr != nil {
+		return nil, f.applyErr
+	}
+	return map[string]string{"cluster_endpoint": "https://abc.eks.amazonaws.com", "cluster_ca": "Q0E="}, nil
+}
+
+func (f *fakeRunner) Destroy(_ context.Context, vars map[string]any) error {
+	f.destroyed = append(f.destroyed, vars)
+	return f.destroyErr
+}
+
+func newManager(t *testing.T, ip string) (*Manager, *fakeRunner, *state.Memory) {
+	t.Helper()
+	run := &fakeRunner{}
+	store := state.NewMemory()
+	m := &Manager{
+		Store: store,
+		NewRunner: func(_ string, b infra.Backend) infra.Runner {
+			run.backends = append(run.backends, b)
+			return run
+		},
+		Caller:        func(context.Context) (Identity, error) { return Identity{Account: "123456789012", User: "tom"}, nil },
+		PublicIP:      func(context.Context) (string, error) { return ip, nil },
+		StateBucket:   "k8scmdr-state",
+		StateRegion:   "us-west-2",
+		KubeconfigDir: t.TempDir(),
+		Now:           func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) },
+	}
+	return m, run, store
+}
+
+func eksCluster() *v1alpha1.Cluster {
+	c := &v1alpha1.Cluster{}
+	c.Name = "dev"
+	c.Spec = v1alpha1.ClusterSpec{
+		Provider: v1alpha1.ClusterProviderEKS,
+		AWS:      &v1alpha1.AWSSpec{AccountID: "123456789012", Region: "us-west-2"},
+		EKS: &v1alpha1.EKSSpec{
+			Version:    "1.35",
+			Network:    &v1alpha1.NetworkSpec{Create: true, CIDR: "10.70.0.0/16"},
+			NodeGroups: []v1alpha1.NodeGroup{{Name: "general", InstanceTypes: []string{"m8g.xlarge"}, Min: 1, Max: 3}},
+		},
+		DNS: v1alpha1.DNSSpec{Zone: "sbx.example.com"},
+	}
+	return c
+}
+
+func TestUpRecordsAndApplies(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+
+	got, err := m.Up(ctx, eksCluster())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != "Ready" || got.Status.APIServer != "https://abc.eks.amazonaws.com" {
+		t.Fatalf("status: %+v", got.Status)
+	}
+	if got.Spec.Owner != "tom" {
+		t.Errorf("owner: want caller default, got %q", got.Spec.Owner)
+	}
+
+	b := run.backends[0]
+	if b.Bucket != "k8scmdr-state" || b.Key != "clusters/dev/terraform.tfstate" || b.Region != "us-west-2" {
+		t.Errorf("backend: %+v", b)
+	}
+	v := run.applied[0]
+	if v["registry_host"] != "registry.dev.sbx.example.com" || v["vpc_cidr"] != "10.70.0.0/16" {
+		t.Errorf("vars: %+v", v)
+	}
+	if allow := v["endpoint_public_access_cidrs"].([]string); len(allow) != 1 || allow[0] != "203.0.113.7/32" {
+		t.Errorf("allowlist: %v", allow)
+	}
+
+	rec, err := store.Get(ctx, "dev")
+	if err != nil || rec.Status.Phase != "Ready" {
+		t.Fatalf("stored record: %+v, %v", rec, err)
+	}
+	kc, err := os.ReadFile(filepath.Join(m.KubeconfigDir, "dev.yaml"))
+	if err != nil || !strings.Contains(string(kc), "get-token") {
+		t.Fatalf("kubeconfig: %s, %v", kc, err)
+	}
+	if !strings.Contains(string(kc), "- k8scmdr-dev\n") {
+		t.Errorf("kubeconfig must ask for a token for the EKS name k8scmdr-dev:\n%s", kc)
+	}
+}
+
+func TestUpAgainGrowsAllowlistAndKeepsCreation(t *testing.T) {
+	ctx := context.Background()
+	m, run, _ := newManager(t, "203.0.113.7")
+	first, err := m.Up(ctx, eksCluster())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.PublicIP = func(context.Context) (string, error) { return "198.51.100.9", nil }
+	m.Now = func() time.Time { return time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC) }
+	second, err := m.Up(ctx, eksCluster())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allow := run.applied[1]["endpoint_public_access_cidrs"].([]string); len(allow) != 2 {
+		t.Errorf("allowlist should keep the first address and add the second, got %v", allow)
+	}
+	if !second.CreationTimestamp.Equal(&first.CreationTimestamp) {
+		t.Errorf("creation time changed on re-apply")
+	}
+}
+
+func TestUpRefusesRegionChange(t *testing.T) {
+	ctx := context.Background()
+	m, _, _ := newManager(t, "203.0.113.7")
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	moved := eksCluster()
+	moved.Spec.AWS.Region = "eu-west-1"
+	if _, err := m.Up(ctx, moved); err == nil || !strings.Contains(err.Error(), "region cannot change") {
+		t.Fatalf("want a region-change error, got %v", err)
+	}
+}
+
+func TestUpFailureLeavesDegradedRecord(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	run.applyErr = errors.New("boom")
+	if _, err := m.Up(ctx, eksCluster()); err == nil {
+		t.Fatal("want an error")
+	}
+	rec, err := store.Get(ctx, "dev")
+	if err != nil || rec.Status.Phase != "Degraded" {
+		t.Fatalf("a failed apply must leave a Degraded record for `cluster down`: %+v, %v", rec, err)
+	}
+}
+
+func TestUpRejectsUnsupportedProviders(t *testing.T) {
+	m, _, _ := newManager(t, "203.0.113.7")
+	c := eksCluster()
+	c.Spec.Provider = v1alpha1.ClusterProviderK3s
+	if _, err := m.Up(context.Background(), c); err == nil || !strings.Contains(err.Error(), "not supported yet") {
+		t.Fatalf("want not-supported error, got %v", err)
+	}
+}
+
+func TestDownDestroysAndForgets(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Down(ctx, "dev", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.destroyed) != 1 || run.destroyed[0]["name"] != "dev" {
+		t.Fatalf("destroy vars: %+v", run.destroyed)
+	}
+	if _, err := store.Get(ctx, "dev"); !errors.Is(err, state.ErrNotFound) {
+		t.Fatalf("record should be gone, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(m.KubeconfigDir, "dev.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("kubeconfig should be gone, got %v", err)
+	}
+}
+
+func TestDownFailureKeepsRecord(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	run.destroyErr = errors.New("dependency violation")
+	if err := m.Down(ctx, "dev", false); err == nil {
+		t.Fatal("want an error")
+	}
+	rec, err := store.Get(ctx, "dev")
+	if err != nil || rec.Status.Phase != "Degraded" {
+		t.Fatalf("a failed destroy must keep the record so it can be retried: %+v, %v", rec, err)
+	}
+}
+
+func TestDownRefusesWithSandboxes(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := store.Get(ctx, "dev")
+	rec.Status.Sandboxes = 2
+	_ = store.Put(ctx, rec)
+	if err := m.Down(ctx, "dev", false); !errors.Is(err, ErrHasSandboxes) {
+		t.Fatalf("want ErrHasSandboxes, got %v", err)
+	}
+	if len(run.destroyed) != 0 {
+		t.Fatal("must not destroy")
+	}
+}
+
+func TestDownUnknownCluster(t *testing.T) {
+	m, _, _ := newManager(t, "203.0.113.7")
+	if err := m.Down(context.Background(), "nope", false); err == nil || !strings.Contains(err.Error(), "no cluster named") {
+		t.Fatalf("want not-found error, got %v", err)
+	}
+}
+
+func TestUpRefusesOtherAccount(t *testing.T) {
+	m, run, store := newManager(t, "203.0.113.7")
+	c := eksCluster()
+	c.Spec.AWS.AccountID = "999999999999"
+	_, err := m.Up(context.Background(), c)
+	if err == nil || !strings.Contains(err.Error(), "account 123456789012") {
+		t.Fatalf("err = %v, want account mismatch", err)
+	}
+	if len(run.applied) != 0 {
+		t.Fatal("applied in the wrong account")
+	}
+	if _, err := store.Get(context.Background(), "dev"); !errors.Is(err, state.ErrNotFound) {
+		t.Fatalf("record written: %v", err)
+	}
+}
+
+func TestUpResolvesTags(t *testing.T) {
+	m, run, store := newManager(t, "203.0.113.7")
+	m.DefaultTags = map[string]string{"team": "eng", "owner": "${owner}", "purpose": "k8scmdr", "cost_centre": "false"}
+	m.RequiredTags = []string{"team", "owner", "purpose", "cost_centre"}
+	c := eksCluster()
+	c.Spec.AWS.Tags = map[string]string{"purpose": "k8scmdr-${cluster}"}
+
+	if _, err := m.Up(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"team": "eng", "owner": "tom", "purpose": "k8scmdr-dev", "cost_centre": "false"}
+	got := run.applied[0]["tags"].(map[string]string)
+	if !maps.Equal(got, want) {
+		t.Fatalf("tags = %v, want %v", got, want)
+	}
+	if run.applied[0]["account_id"] != "123456789012" {
+		t.Fatalf("account_id = %v", run.applied[0]["account_id"])
+	}
+	rec, _ := store.Get(context.Background(), "dev")
+	if !maps.Equal(rec.Spec.AWS.Tags, want) {
+		t.Fatalf("record tags = %v, want the resolved tags", rec.Spec.AWS.Tags)
+	}
+}
+
+func TestUpRefusesMissingRequiredTags(t *testing.T) {
+	m, run, store := newManager(t, "203.0.113.7")
+	m.DefaultTags = map[string]string{"team": "eng", "owner": ""}
+	m.RequiredTags = []string{"team", "owner", "purpose"}
+	_, err := m.Up(context.Background(), eksCluster())
+	if err == nil || !strings.Contains(err.Error(), "missing required tags owner, purpose") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(run.applied) != 0 {
+		t.Fatal("applied without required tags")
+	}
+	if _, err := store.Get(context.Background(), "dev"); !errors.Is(err, state.ErrNotFound) {
+		t.Fatalf("record written: %v", err)
+	}
+}
+
+func TestUpPreflightFailureRecordsNothing(t *testing.T) {
+	m, run, store := newManager(t, "203.0.113.7")
+	m.Preflight = func(context.Context, *v1alpha1.Cluster) error { return errors.New("denied") }
+	if _, err := m.Up(context.Background(), eksCluster()); err == nil || !strings.Contains(err.Error(), "preflight: denied") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(run.applied) != 0 {
+		t.Fatal("applied after a failed preflight")
+	}
+	if _, err := store.Get(context.Background(), "dev"); !errors.Is(err, state.ErrNotFound) {
+		t.Fatalf("record written: %v", err)
+	}
+}
+
+func TestIdentityFromARN(t *testing.T) {
+	for arn, want := range map[string]string{
+		"arn:aws:sts::1:assumed-role/AWSReservedSSO_Admin_abc/tom@example.com": "tom",
+		"arn:aws:iam::1:user/ci-bot": "ci-bot",
+	} {
+		if got := identityFromARN("1", arn); got.User != want || got.Account != "1" {
+			t.Errorf("%s: got %+v, want user %s", arn, got, want)
+		}
+	}
+}
+
+type fakePlatform struct {
+	calls       []string
+	installErr  error
+	teardownErr error
+}
+
+func (f *fakePlatform) Install(_ context.Context, c *v1alpha1.Cluster, kc string) error {
+	f.calls = append(f.calls, "install:"+filepath.Base(kc))
+	return f.installErr
+}
+
+func (f *fakePlatform) Teardown(_ context.Context, c *v1alpha1.Cluster, kc string) error {
+	f.calls = append(f.calls, "teardown:"+filepath.Base(kc))
+	return f.teardownErr
+}
+
+func TestUpInstallsPlatform(t *testing.T) {
+	m, _, _ := newManager(t, "203.0.113.7")
+	p := &fakePlatform{}
+	m.Platform = p
+	got, err := m.Up(context.Background(), eksCluster())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(p.calls, ",") != "install:dev.yaml" || got.Status.Phase != "Ready" {
+		t.Fatalf("calls = %v, phase = %s", p.calls, got.Status.Phase)
+	}
+}
+
+func TestUpPlatformFailureIsDegraded(t *testing.T) {
+	m, _, store := newManager(t, "203.0.113.7")
+	m.Platform = &fakePlatform{installErr: errors.New("zot timed out")}
+	if _, err := m.Up(context.Background(), eksCluster()); err == nil || !strings.Contains(err.Error(), "zot timed out") {
+		t.Fatalf("err = %v", err)
+	}
+	rec, _ := store.Get(context.Background(), "dev")
+	if rec.Status.Phase != "Degraded" || rec.Status.Conditions[0].Reason != "BootstrapFailed" {
+		t.Fatalf("record: %s %+v", rec.Status.Phase, rec.Status.Conditions)
+	}
+}
+
+func TestDownEmptiesClusterBeforeDestroy(t *testing.T) {
+	ctx := context.Background()
+	m, run, _ := newManager(t, "203.0.113.7")
+	p := &fakePlatform{}
+	m.Platform = p
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Down(ctx, "dev", false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(p.calls, ",") != "install:dev.yaml,teardown:dev.yaml" || len(run.destroyed) != 1 {
+		t.Fatalf("calls = %v, destroys = %d", p.calls, len(run.destroyed))
+	}
+}
+
+func TestDownTeardownFailureStopsDestroyUnlessForced(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	p := &fakePlatform{}
+	m.Platform = p
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	p.teardownErr = errors.New("volumes still present")
+	if err := m.Down(ctx, "dev", false); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(run.destroyed) != 0 {
+		t.Fatal("destroyed although teardown failed")
+	}
+	if rec, _ := store.Get(ctx, "dev"); rec.Status.Phase != "Degraded" {
+		t.Fatalf("phase = %s", rec.Status.Phase)
+	}
+	if err := m.Down(ctx, "dev", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.destroyed) != 1 {
+		t.Fatal("--force did not destroy")
+	}
+}
+
+func TestDownSkipsTeardownWithoutKubeconfig(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	p := &fakePlatform{}
+	m.Platform = p
+	c := eksCluster()
+	c.Status.Phase = "Degraded" // apply failed before EKS existed
+	if err := store.Put(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Down(ctx, "dev", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 0 || len(run.destroyed) != 1 {
+		t.Fatalf("calls = %v, destroys = %d", p.calls, len(run.destroyed))
+	}
+}
+
+func TestUpPassesFoundZoneToTerraform(t *testing.T) {
+	m, run, _ := newManager(t, "203.0.113.7")
+	m.LookupZone = func(_ context.Context, zone string) (string, error) {
+		if zone != "sbx.example.com" {
+			t.Errorf("looked up %q", zone)
+		}
+		return "Z0123", nil
+	}
+	got, err := m.Up(context.Background(), eksCluster())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.applied[0]["hosted_zone_id"] != "Z0123" || got.Status.HostedZoneID != "Z0123" {
+		t.Fatalf("hosted_zone_id = %v, status = %q", run.applied[0]["hosted_zone_id"], got.Status.HostedZoneID)
+	}
+}
+
+func TestKubeconfigsWhenThePublicEndpointIsClosed(t *testing.T) {
+	dir, wg := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "dev.yaml"), []byte("apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster: {server: https://public}\ncontexts:\n- name: c\n  context: {cluster: c}\ncurrent-context: c\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wg, "k8scmdr-dev.conf"), []byte("[Peer]\nAllowedIPs = 10.99.0.0/24, 172.20.0.1/32\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	up := false
+	k := Kubeconfigs{Dir: dir, WireGuardDir: wg, Dial: func(string) bool { return up }}
+
+	if p, err := k.Path("dev"); err != nil || filepath.Base(p) != "dev.yaml" {
+		t.Fatalf("open endpoint, tunnel down: %q %v", p, err)
+	}
+	if err := k.SetPublicClosed("dev", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Path("dev"); err == nil || !strings.Contains(err.Error(), "public API endpoint is closed") {
+		t.Fatalf("closed endpoint, tunnel down: want a clear error, got %v", err)
+	}
+	up = true
+	if p, err := k.Path("dev"); err != nil || filepath.Base(p) != "dev.vpn.yaml" {
+		t.Fatalf("closed endpoint, tunnel up: %q %v", p, err)
+	}
+	if err := k.SetPublicClosed("dev", false); err != nil || k.PublicClosed("dev") {
+		t.Fatalf("reopen: %v", err)
+	}
+}

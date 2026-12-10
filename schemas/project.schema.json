@@ -1,0 +1,517 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "description": "Project is a saved recipe for deploying one app as sandboxes.",
+  "properties": {
+    "apiVersion": {
+      "const": "k8scmdr.dev/v1alpha1"
+    },
+    "kind": {
+      "const": "Project"
+    },
+    "metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "annotations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "maxLength": 20,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "additionalProperties": false,
+      "description": "ProjectSpec is a saved, shareable recipe for deploying one app.",
+      "properties": {
+        "addons": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "Addon is an optional part of the app a sandbox can turn on.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "drop": {
+                "description": "Drop removes rendered objects before install, for parts of a chart that\nno value turns off. Prefer values; this is the escape hatch.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "ObjectSelector picks rendered objects by kind and, optionally, name.",
+                  "properties": {
+                    "kind": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Name of the object. Empty matches every object of the kind.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "enable": {
+                "description": "Enable turns on \u003cname\u003e.enabled toggles.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "x-kubernetes-list-type": "set"
+              },
+              "images": {
+                "description": "Images this add-on needs built.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "x-kubernetes-list-type": "set"
+              },
+              "requires": {
+                "description": "Requires names other add-ons that are turned on with this one.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "x-kubernetes-list-type": "set"
+              },
+              "secrets": {
+                "additionalProperties": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "description": "Secrets are created in the sandbox namespace before the chart is\ninstalled, for charts that read credentials from Secrets with fixed\nnames. Keys are Secret names, then data keys. Values are templates like\nvalues; {{ random \"name\" }} gives a value that stays the same for the\nsandbox's life.",
+                "type": "object"
+              },
+              "values": {
+                "description": "Values are merged into the chart values for this mode.",
+                "x-kubernetes-preserve-unknown-fields": true
+              }
+            },
+            "type": "object"
+          },
+          "description": "Addons is the add-on catalogue, by name.",
+          "type": "object"
+        },
+        "always": {
+          "additionalProperties": false,
+          "description": "Always is applied to every sandbox of this project.",
+          "properties": {
+            "drop": {
+              "description": "Drop removes rendered objects before install, for parts of a chart that\nno value turns off. Prefer values; this is the escape hatch.",
+              "items": {
+                "additionalProperties": false,
+                "description": "ObjectSelector picks rendered objects by kind and, optionally, name.",
+                "properties": {
+                  "kind": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Name of the object. Empty matches every object of the kind.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "enable": {
+              "description": "Enable turns on \u003cname\u003e.enabled toggles.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "x-kubernetes-list-type": "set"
+            },
+            "secrets": {
+              "additionalProperties": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "description": "Secrets are created in the sandbox namespace before the chart is\ninstalled, for charts that read credentials from Secrets with fixed\nnames. Keys are Secret names, then data keys. Values are templates like\nvalues; {{ random \"name\" }} gives a value that stays the same for the\nsandbox's life.",
+              "type": "object"
+            },
+            "values": {
+              "description": "Values are merged into the chart values for this mode.",
+              "x-kubernetes-preserve-unknown-fields": true
+            }
+          },
+          "type": "object"
+        },
+        "chart": {
+          "additionalProperties": false,
+          "description": "Chart is the app's chart and its base values.",
+          "properties": {
+            "enable": {
+              "description": "Enable turns on boolean \u003cname\u003e.enabled toggles that already exist in the\nchart's values.yaml. It is the only way a Sandbox changes chart values.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "x-kubernetes-list-type": "set"
+            },
+            "path": {
+              "description": "Path is the chart's directory, relative to the source root. Empty means\nthe root. Ignored for OCI sources.",
+              "type": "string"
+            },
+            "source": {
+              "additionalProperties": false,
+              "description": "Source is where the chart's files come from.",
+              "properties": {
+                "git": {
+                  "additionalProperties": false,
+                  "description": "Git is a remote git repository.",
+                  "properties": {
+                    "ref": {
+                      "default": "main",
+                      "description": "Ref is a branch, tag or commit.",
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "URL of the repository.",
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "oci": {
+                  "additionalProperties": false,
+                  "description": "OCI is a chart in an OCI registry, such as oci://ghcr.io/org/charts/app.",
+                  "properties": {
+                    "ref": {
+                      "description": "Ref is the chart reference, starting with oci://.",
+                      "pattern": "^oci://",
+                      "type": "string"
+                    },
+                    "version": {
+                      "description": "Version of the chart. Empty means the latest.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ref"
+                  ],
+                  "type": "object"
+                },
+                "path": {
+                  "description": "Path is a local directory, such as a checkout of the app's repo.",
+                  "type": "string"
+                }
+              },
+              "type": "object",
+              "x-kubernetes-validations": [
+                {
+                  "message": "set exactly one of path, git and oci",
+                  "rule": "[has(self.path), has(self.git), has(self.oci)].filter(x, x).size() == 1"
+                }
+              ]
+            },
+            "valuesFiles": {
+              "description": "ValuesFiles are layered in order, relative to the source root.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "source"
+          ],
+          "type": "object"
+        },
+        "core": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "ProjectCore says how the app uses one core service.",
+            "properties": {
+              "main": {
+                "additionalProperties": false,
+                "description": "Wiring is how the chart is configured for one core mode. Values may use Go\ntemplates over the tenant's connection details, such as\n{{ .Tenant.Postgres.Secret }}.",
+                "properties": {
+                  "drop": {
+                    "description": "Drop removes rendered objects before install, for parts of a chart that\nno value turns off. Prefer values; this is the escape hatch.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "ObjectSelector picks rendered objects by kind and, optionally, name.",
+                      "properties": {
+                        "kind": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Name of the object. Empty matches every object of the kind.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "enable": {
+                    "description": "Enable turns on \u003cname\u003e.enabled toggles.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "x-kubernetes-list-type": "set"
+                  },
+                  "secrets": {
+                    "additionalProperties": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "description": "Secrets are created in the sandbox namespace before the chart is\ninstalled, for charts that read credentials from Secrets with fixed\nnames. Keys are Secret names, then data keys. Values are templates like\nvalues; {{ random \"name\" }} gives a value that stays the same for the\nsandbox's life.",
+                    "type": "object"
+                  },
+                  "values": {
+                    "description": "Values are merged into the chart values for this mode.",
+                    "x-kubernetes-preserve-unknown-fields": true
+                  }
+                },
+                "type": "object"
+              },
+              "options": {
+                "description": "Options are passed to the provider, such as {extensions: [vector]}.",
+                "x-kubernetes-preserve-unknown-fields": true
+              },
+              "own": {
+                "additionalProperties": false,
+                "description": "Wiring is how the chart is configured for one core mode. Values may use Go\ntemplates over the tenant's connection details, such as\n{{ .Tenant.Postgres.Secret }}.",
+                "properties": {
+                  "drop": {
+                    "description": "Drop removes rendered objects before install, for parts of a chart that\nno value turns off. Prefer values; this is the escape hatch.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "ObjectSelector picks rendered objects by kind and, optionally, name.",
+                      "properties": {
+                        "kind": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Name of the object. Empty matches every object of the kind.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "enable": {
+                    "description": "Enable turns on \u003cname\u003e.enabled toggles.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "x-kubernetes-list-type": "set"
+                  },
+                  "secrets": {
+                    "additionalProperties": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "description": "Secrets are created in the sandbox namespace before the chart is\ninstalled, for charts that read credentials from Secrets with fixed\nnames. Keys are Secret names, then data keys. Values are templates like\nvalues; {{ random \"name\" }} gives a value that stays the same for the\nsandbox's life.",
+                    "type": "object"
+                  },
+                  "values": {
+                    "description": "Values are merged into the chart values for this mode.",
+                    "x-kubernetes-preserve-unknown-fields": true
+                  }
+                },
+                "type": "object"
+              },
+              "provider": {
+                "description": "Provider is the k8scmdr core provider, such as postgres. Defaults to the\nmap key.",
+                "type": "string"
+              },
+              "tenant": {
+                "additionalProperties": false,
+                "description": "Wiring is how the chart is configured for one core mode. Values may use Go\ntemplates over the tenant's connection details, such as\n{{ .Tenant.Postgres.Secret }}.",
+                "properties": {
+                  "drop": {
+                    "description": "Drop removes rendered objects before install, for parts of a chart that\nno value turns off. Prefer values; this is the escape hatch.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "ObjectSelector picks rendered objects by kind and, optionally, name.",
+                      "properties": {
+                        "kind": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Name of the object. Empty matches every object of the kind.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "enable": {
+                    "description": "Enable turns on \u003cname\u003e.enabled toggles.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "x-kubernetes-list-type": "set"
+                  },
+                  "secrets": {
+                    "additionalProperties": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "description": "Secrets are created in the sandbox namespace before the chart is\ninstalled, for charts that read credentials from Secrets with fixed\nnames. Keys are Secret names, then data keys. Values are templates like\nvalues; {{ random \"name\" }} gives a value that stays the same for the\nsandbox's life.",
+                    "type": "object"
+                  },
+                  "values": {
+                    "description": "Values are merged into the chart values for this mode.",
+                    "x-kubernetes-preserve-unknown-fields": true
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "description": "Core maps each core service the app uses to its wiring.",
+          "type": "object"
+        },
+        "gateway": {
+          "description": "Gateway is the Gateway API implementation the app is deployed with.\nOn a cluster with no gateway yet, the first sandbox installs it; a\ncluster running the other one refuses the sandbox. Empty: whatever the\ncluster runs, or Portus on a cluster with none.",
+          "enum": [
+            "envoy",
+            "portus"
+          ],
+          "type": "string"
+        },
+        "images": {
+          "description": "Images the app can build.",
+          "items": {
+            "additionalProperties": false,
+            "description": "ImageBuild describes one image k8scmdr builds locally and pushes to the\ncluster's registry, and where the chart expects its repository and tag.",
+            "properties": {
+              "context": {
+                "default": ".",
+                "description": "Context is the build context directory, relative to the source root.",
+                "type": "string"
+              },
+              "dockerfile": {
+                "default": "Dockerfile",
+                "description": "Dockerfile path, relative to the context.",
+                "type": "string"
+              },
+              "ko": {
+                "additionalProperties": false,
+                "description": "Ko builds a Go main package with ko instead of a Dockerfile: no Docker\ndaemon, and native arm64 on Apple Silicon.",
+                "properties": {
+                  "importPath": {
+                    "description": "ImportPath is the main package, relative to the context, such as\n./cmd/app.",
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "importPath"
+                ],
+                "type": "object"
+              },
+              "name": {
+                "description": "Name identifies the image. With a Project, it must match a Project image.",
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                "type": "string"
+              },
+              "prepare": {
+                "description": "Prepare is a command run in the source directory before the build,\nsuch as [make, dist] to stage files the Dockerfile copies.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "repositoryKey": {
+                "description": "RepositoryKey is the dotted chart values path that receives the pushed\nimage's repository, such as image.repository.",
+                "type": "string"
+              },
+              "tagKey": {
+                "description": "TagKey is the dotted chart values path that receives the pushed tag,\nsuch as image.tag.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array",
+          "x-kubernetes-list-map-keys": [
+            "name"
+          ],
+          "x-kubernetes-list-type": "map"
+        },
+        "valuesFiles": {
+          "description": "ValuesFiles are layered after chart.valuesFiles, relative to this\nProject's directory in its catalogue. This is where a sandbox profile\nlives without touching the app's repo.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "chart"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "Project",
+  "type": "object"
+}

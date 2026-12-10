@@ -1,0 +1,7 @@
+{
+  "yaml.schemas": {
+    "./schemas/sandbox.schema.json": ["sandbox*.yaml", "**/sandboxes/*.yaml"],
+    "./schemas/cluster.schema.json": ["cluster*.yaml", "**/clusters/*.yaml"],
+    "./schemas/project.schema.json": ["project*.yaml", "**/projects/*/project.yaml"]
+  }
+}

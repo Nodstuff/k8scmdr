@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+data:
+  image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+  url: {{ .Values.url | quote }}
+  host: {{ .Values.host | quote }}
+  redis: {{ .Values.redis.enabled | quote }}
+{{- if .Values.clusterWide.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-reader
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: {{ .Release.Name }}
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: helper
+  namespace: elsewhere

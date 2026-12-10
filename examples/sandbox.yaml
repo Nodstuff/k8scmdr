@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=../schemas/sandbox.schema.json
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Sandbox
+metadata:
+  name: pr-1234
+spec:
+  chart:
+    source:
+      path: ~/src/podinfo
+    path: charts/podinfo
+  target:
+    cluster: dev-usw2
+  ttl: 72h
+  core:
+    postgres: { mode: tenant, data: seed }
+  build:
+    - name: podinfo
+      repositoryKey: image.repository
+      tagKey: image.tag

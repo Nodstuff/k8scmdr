@@ -1,0 +1,130 @@
+{{- if .Values.vpn.enabled }}
+{{- $domain := printf "%s.%s" .Values.cluster .Values.zone }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k8scmdr-vpn-dns
+  namespace: {{ .Release.Namespace }}
+data:
+  # Every name under the cluster's domain is the gateway (the registry is a
+  # route on it too); everything else goes to the cluster's DNS, so
+  # *.svc.cluster.local resolves over the tunnel as well.
+  Corefile: |
+    {{ $domain }}:53 {
+        {{- with .Values.gateway.service }}
+        rewrite stop {
+            name regex (.*\.)?{{ regexQuoteMeta $domain }}\.?$ {{ . }}
+            answer auto
+        }
+        {{- end }}
+        forward . /etc/resolv.conf
+        errors
+    }
+    .:53 {
+        forward . /etc/resolv.conf
+        cache 30
+        errors
+        reload
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: k8scmdr-vpn
+  namespace: {{ .Release.Namespace }}
+  labels: { app.kubernetes.io/name: k8scmdr-vpn }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: k8scmdr-vpn }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: k8scmdr-vpn }
+      annotations:
+        # Bumped by k8scmdr when wg0's interface settings change.
+        k8scmdr.dev/vpn-interface: {{ required "vpn.interfaceVersion" .Values.vpn.interfaceVersion | quote }}
+    spec:
+      containers:
+        - name: wireguard
+          image: lscr.io/linuxserver/wireguard:1.0.20260223-r0-ls132
+          # Kernel WireGuard and NAT need the pod's network namespace.
+          securityContext: { privileged: true }
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set -euo pipefail
+              sysctl -qw net.ipv4.ip_forward=1
+              mkdir -p /run/wireguard
+              install -m 600 /etc/k8scmdr-wireguard/wg0.conf /run/wireguard/wg0.conf
+              wg-quick up /run/wireguard/wg0.conf
+              last=$(sha256sum < /etc/k8scmdr-wireguard/wg0.conf)
+              # k8scmdr rewrites the Secret when peers change; apply it live.
+              while sleep 3; do
+                now=$(sha256sum < /etc/k8scmdr-wireguard/wg0.conf)
+                if [ "$now" != "$last" ]; then
+                  install -m 600 /etc/k8scmdr-wireguard/wg0.conf /run/wireguard/wg0.conf
+                  wg syncconf wg0 <(wg-quick strip /run/wireguard/wg0.conf)
+                  echo "peers reloaded: $(wg show wg0 peers | wc -l)"
+                  last=$now
+                fi
+              done
+          ports:
+            - { name: wireguard, containerPort: 51820, protocol: UDP }
+          readinessProbe:
+            exec: { command: [wg, show, wg0] }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/k8scmdr-wireguard, readOnly: true }
+        - name: dns
+          image: registry.k8s.io/coredns/coredns:v1.14.7
+          args: [-conf, /etc/coredns/Corefile]
+          ports:
+            - { name: dns-tcp, containerPort: 53, protocol: TCP }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          volumeMounts:
+            - { name: dns, mountPath: /etc/coredns, readOnly: true }
+      volumes:
+        - name: config
+          secret: { secretName: k8scmdr-wireguard, items: [{ key: wg0.conf, path: wg0.conf }] }
+        - name: dns
+          configMap: { name: k8scmdr-vpn-dns }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8scmdr-vpn
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: nlb
+    {{- with .Values.vpn.tags }}
+    service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags: {{ . | quote }}
+    {{- end }}
+spec:
+  type: LoadBalancer
+  # Local: the NLB health-checks kube-proxy's per-node endpoint, which works
+  # for a UDP service, and only the node running the pod gets traffic.
+  externalTrafficPolicy: Local
+  {{- with .Values.vpn.sourceRanges }}
+  loadBalancerSourceRanges: {{ toJson . }}
+  {{- end }}
+  selector: { app.kubernetes.io/name: k8scmdr-vpn }
+  ports:
+    - { name: wireguard, port: {{ .Values.vpn.port }}, targetPort: wireguard, protocol: UDP }
+---
+# The tunnel's DNS server, inside the cluster: k8scmdr asks it, through a
+# port-forward, whether a new gateway's names resolve yet.
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8scmdr-vpn-dns
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector: { app.kubernetes.io/name: k8scmdr-vpn }
+  ports:
+    - { name: dns-tcp, port: 53, targetPort: dns-tcp, protocol: TCP }
+{{- end }}

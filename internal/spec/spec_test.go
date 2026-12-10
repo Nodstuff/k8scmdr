@@ -1,0 +1,116 @@
+package spec
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+)
+
+func TestExamplesAreValid(t *testing.T) {
+	files, err := filepath.Glob("../../examples/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no examples found: %v", err)
+	}
+	for _, f := range files {
+		t.Run(filepath.Base(f), func(t *testing.T) {
+			r, err := os.Open(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			docs, err := Parse(r)
+			if err != nil {
+				t.Fatalf("example should be valid:\n%v", err)
+			}
+			if len(docs) != 1 {
+				t.Fatalf("want 1 document, got %d", len(docs))
+			}
+		})
+	}
+}
+
+func TestDefaultsAreApplied(t *testing.T) {
+	docs, err := Parse(strings.NewReader(`
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Sandbox
+metadata: {name: s1}
+spec:
+  project: podinfo
+  target: {cluster: dev}
+  core:
+    postgres: {}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sbx := docs[0].Object.(*v1alpha1.Sandbox)
+	if sbx.Spec.TTL == nil || sbx.Spec.TTL.Duration != 24*time.Hour {
+		t.Errorf("ttl: want default 24h, got %v", sbx.Spec.TTL)
+	}
+	if got := sbx.Spec.Core["postgres"].Mode; got != v1alpha1.CoreModeTenant {
+		t.Errorf("core.postgres.mode: want default tenant, got %q", got)
+	}
+}
+
+func TestMultiDocument(t *testing.T) {
+	docs, err := Parse(strings.NewReader(`# leading comment only
+---
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Sandbox
+metadata: {name: a}
+spec: {project: p, target: {cluster: c}}
+---
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Sandbox
+metadata: {name: Bad_Name}
+spec: {project: p, target: {cluster: c}}
+`))
+	if len(docs) != 1 || docs[0].Name != "a" {
+		t.Fatalf("want the one valid document returned, got %+v", docs)
+	}
+	if err == nil || !strings.Contains(err.Error(), "DNS label") {
+		t.Fatalf("want the bad name reported, got %v", err)
+	}
+}
+
+func TestInvalid(t *testing.T) {
+	const sandboxHead = "apiVersion: k8scmdr.dev/v1alpha1\nkind: Sandbox\nmetadata: {name: s1}\n"
+	const clusterHead = "apiVersion: k8scmdr.dev/v1alpha1\nkind: Cluster\nmetadata: {name: c1}\n"
+	cases := []struct {
+		name, doc, want string
+	}{
+		{"wrong apiVersion", "apiVersion: v1\nkind: Sandbox\nmetadata: {name: a}\nspec: {}\n", `apiVersion: must be "k8scmdr.dev/v1alpha1"`},
+		{"unknown kind", "apiVersion: k8scmdr.dev/v1alpha1\nkind: Thing\nmetadata: {name: a}\n", "kind: must be one of"},
+		{"missing name", "apiVersion: k8scmdr.dev/v1alpha1\nkind: Sandbox\nspec: {project: p, target: {cluster: c}}\n", "metadata.name: Required value"},
+		{"name too long", "apiVersion: k8scmdr.dev/v1alpha1\nkind: Sandbox\nmetadata: {name: this-name-is-far-too-long}\nspec: {project: p, target: {cluster: c}}\n", "at most 20 characters"},
+		{"unknown field", sandboxHead + "spec: {project: p, target: {cluster: c}, ttll: 1h}\n", "spec.ttll: unknown field"},
+		{"project and chart", sandboxHead + "spec: {project: p, chart: {source: {path: .}}, target: {cluster: c}}\n", "set exactly one of project and chart"},
+		{"neither project nor chart", sandboxHead + "spec: {target: {cluster: c}}\n", "set exactly one of project and chart"},
+		{"two chart sources", sandboxHead + "spec: {chart: {source: {path: ., oci: {ref: 'oci://x/y'}}}, target: {cluster: c}}\n", "set exactly one of path, git and oci"},
+		{"two targets", sandboxHead + "spec: {project: p, target: {cluster: c, dedicated: {provider: k3s}}}\n", "set exactly one of cluster and dedicated"},
+		{"bad core mode", sandboxHead + "spec: {project: p, target: {cluster: c}, core: {postgres: {mode: shared}}}\n", `Unsupported value: "shared"`},
+		{"clone without tenant", sandboxHead + "spec: {project: p, target: {cluster: c}, core: {postgres: {mode: own, data: clone}}}\n", "data: clone needs mode: tenant"},
+		{"x86 k3s box", sandboxHead + "spec: {project: p, target: {dedicated: {provider: k3s, k3s: {instanceType: m7i.large}}}}\n", "instanceType"},
+		{"cluster block mismatch", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, k3s: {}, dns: {zone: sbx.example.com}}\n", "set the block matching provider"},
+		{"cluster without aws", clusterHead + "spec: {provider: k3s, k3s: {}, dns: {zone: sbx.example.com}}\n", "aws.region is required"},
+		{"x86 node group", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.35', nodeGroups: [{name: g, instanceTypes: [c6a.2xlarge]}]}, dns: {zone: sbx.example.com}}\n", "instanceTypes[0]"},
+		{"reserved tag", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2, tags: {k8scmdr.dev/cluster: x}}, eks: {version: '1.35', nodeGroups: [{name: g, instanceTypes: [m8g.large]}]}, dns: {zone: sbx.example.com}}\n", "set by k8scmdr"},
+		{"bad account", clusterHead + "spec: {provider: eks, aws: {accountId: '42', region: us-west-2}, eks: {version: '1.35', nodeGroups: [{name: g, instanceTypes: [m8g.large]}]}, dns: {zone: sbx.example.com}}\n", "accountId"},
+		{"min above max", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.35', nodeGroups: [{name: g, instanceTypes: [m8g.large], min: 5, max: 2}]}, dns: {zone: sbx.example.com}}\n", "min must not exceed max"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			docs, err := Parse(strings.NewReader(tc.doc))
+			if err == nil {
+				t.Fatalf("want an error containing %q, got valid docs %+v", tc.want, docs)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error containing %q, got:\n%v", tc.want, err)
+			}
+		})
+	}
+}

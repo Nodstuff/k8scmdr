@@ -1,0 +1,463 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: projects.k8scmdr.dev
+spec:
+  group: k8scmdr.dev
+  names:
+    kind: Project
+    listKind: ProjectList
+    plural: projects
+    shortNames:
+    - proj
+    singular: project
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Project is a saved recipe for deploying one app as sandboxes.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ProjectSpec is a saved, shareable recipe for deploying one
+              app.
+            properties:
+              addons:
+                additionalProperties:
+                  description: Addon is an optional part of the app a sandbox can
+                    turn on.
+                  properties:
+                    description:
+                      type: string
+                    drop:
+                      description: |-
+                        Drop removes rendered objects before install, for parts of a chart that
+                        no value turns off. Prefer values; this is the escape hatch.
+                      items:
+                        description: ObjectSelector picks rendered objects by kind
+                          and, optionally, name.
+                        properties:
+                          kind:
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name of the object. Empty matches every object
+                              of the kind.
+                            type: string
+                        required:
+                        - kind
+                        type: object
+                      type: array
+                    enable:
+                      description: Enable turns on <name>.enabled toggles.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    images:
+                      description: Images this add-on needs built.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    requires:
+                      description: Requires names other add-ons that are turned on
+                        with this one.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    secrets:
+                      additionalProperties:
+                        additionalProperties:
+                          type: string
+                        type: object
+                      description: |-
+                        Secrets are created in the sandbox namespace before the chart is
+                        installed, for charts that read credentials from Secrets with fixed
+                        names. Keys are Secret names, then data keys. Values are templates like
+                        values; {{ random "name" }} gives a value that stays the same for the
+                        sandbox's life.
+                      type: object
+                    values:
+                      description: Values are merged into the chart values for this
+                        mode.
+                      x-kubernetes-preserve-unknown-fields: true
+                  type: object
+                description: Addons is the add-on catalogue, by name.
+                type: object
+              always:
+                description: Always is applied to every sandbox of this project.
+                properties:
+                  drop:
+                    description: |-
+                      Drop removes rendered objects before install, for parts of a chart that
+                      no value turns off. Prefer values; this is the escape hatch.
+                    items:
+                      description: ObjectSelector picks rendered objects by kind and,
+                        optionally, name.
+                      properties:
+                        kind:
+                          minLength: 1
+                          type: string
+                        name:
+                          description: Name of the object. Empty matches every object
+                            of the kind.
+                          type: string
+                      required:
+                      - kind
+                      type: object
+                    type: array
+                  enable:
+                    description: Enable turns on <name>.enabled toggles.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  secrets:
+                    additionalProperties:
+                      additionalProperties:
+                        type: string
+                      type: object
+                    description: |-
+                      Secrets are created in the sandbox namespace before the chart is
+                      installed, for charts that read credentials from Secrets with fixed
+                      names. Keys are Secret names, then data keys. Values are templates like
+                      values; {{ random "name" }} gives a value that stays the same for the
+                      sandbox's life.
+                    type: object
+                  values:
+                    description: Values are merged into the chart values for this
+                      mode.
+                    x-kubernetes-preserve-unknown-fields: true
+                type: object
+              chart:
+                description: Chart is the app's chart and its base values.
+                properties:
+                  enable:
+                    description: |-
+                      Enable turns on boolean <name>.enabled toggles that already exist in the
+                      chart's values.yaml. It is the only way a Sandbox changes chart values.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  path:
+                    description: |-
+                      Path is the chart's directory, relative to the source root. Empty means
+                      the root. Ignored for OCI sources.
+                    type: string
+                  source:
+                    description: Source is where the chart's files come from.
+                    properties:
+                      git:
+                        description: Git is a remote git repository.
+                        properties:
+                          ref:
+                            default: main
+                            description: Ref is a branch, tag or commit.
+                            type: string
+                          url:
+                            description: URL of the repository.
+                            minLength: 1
+                            type: string
+                        required:
+                        - url
+                        type: object
+                      oci:
+                        description: OCI is a chart in an OCI registry, such as oci://ghcr.io/org/charts/app.
+                        properties:
+                          ref:
+                            description: Ref is the chart reference, starting with
+                              oci://.
+                            pattern: ^oci://
+                            type: string
+                          version:
+                            description: Version of the chart. Empty means the latest.
+                            type: string
+                        required:
+                        - ref
+                        type: object
+                      path:
+                        description: Path is a local directory, such as a checkout
+                          of the app's repo.
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: set exactly one of path, git and oci
+                      rule: '[has(self.path), has(self.git), has(self.oci)].filter(x,
+                        x).size() == 1'
+                  valuesFiles:
+                    description: ValuesFiles are layered in order, relative to the
+                      source root.
+                    items:
+                      type: string
+                    type: array
+                required:
+                - source
+                type: object
+              core:
+                additionalProperties:
+                  description: ProjectCore says how the app uses one core service.
+                  properties:
+                    main:
+                      description: |-
+                        Wiring is how the chart is configured for one core mode. Values may use Go
+                        templates over the tenant's connection details, such as
+                        {{ .Tenant.Postgres.Secret }}.
+                      properties:
+                        drop:
+                          description: |-
+                            Drop removes rendered objects before install, for parts of a chart that
+                            no value turns off. Prefer values; this is the escape hatch.
+                          items:
+                            description: ObjectSelector picks rendered objects by
+                              kind and, optionally, name.
+                            properties:
+                              kind:
+                                minLength: 1
+                                type: string
+                              name:
+                                description: Name of the object. Empty matches every
+                                  object of the kind.
+                                type: string
+                            required:
+                            - kind
+                            type: object
+                          type: array
+                        enable:
+                          description: Enable turns on <name>.enabled toggles.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        secrets:
+                          additionalProperties:
+                            additionalProperties:
+                              type: string
+                            type: object
+                          description: |-
+                            Secrets are created in the sandbox namespace before the chart is
+                            installed, for charts that read credentials from Secrets with fixed
+                            names. Keys are Secret names, then data keys. Values are templates like
+                            values; {{ random "name" }} gives a value that stays the same for the
+                            sandbox's life.
+                          type: object
+                        values:
+                          description: Values are merged into the chart values for
+                            this mode.
+                          x-kubernetes-preserve-unknown-fields: true
+                      type: object
+                    options:
+                      description: 'Options are passed to the provider, such as {extensions:
+                        [vector]}.'
+                      x-kubernetes-preserve-unknown-fields: true
+                    own:
+                      description: |-
+                        Wiring is how the chart is configured for one core mode. Values may use Go
+                        templates over the tenant's connection details, such as
+                        {{ .Tenant.Postgres.Secret }}.
+                      properties:
+                        drop:
+                          description: |-
+                            Drop removes rendered objects before install, for parts of a chart that
+                            no value turns off. Prefer values; this is the escape hatch.
+                          items:
+                            description: ObjectSelector picks rendered objects by
+                              kind and, optionally, name.
+                            properties:
+                              kind:
+                                minLength: 1
+                                type: string
+                              name:
+                                description: Name of the object. Empty matches every
+                                  object of the kind.
+                                type: string
+                            required:
+                            - kind
+                            type: object
+                          type: array
+                        enable:
+                          description: Enable turns on <name>.enabled toggles.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        secrets:
+                          additionalProperties:
+                            additionalProperties:
+                              type: string
+                            type: object
+                          description: |-
+                            Secrets are created in the sandbox namespace before the chart is
+                            installed, for charts that read credentials from Secrets with fixed
+                            names. Keys are Secret names, then data keys. Values are templates like
+                            values; {{ random "name" }} gives a value that stays the same for the
+                            sandbox's life.
+                          type: object
+                        values:
+                          description: Values are merged into the chart values for
+                            this mode.
+                          x-kubernetes-preserve-unknown-fields: true
+                      type: object
+                    provider:
+                      description: |-
+                        Provider is the k8scmdr core provider, such as postgres. Defaults to the
+                        map key.
+                      type: string
+                    tenant:
+                      description: |-
+                        Wiring is how the chart is configured for one core mode. Values may use Go
+                        templates over the tenant's connection details, such as
+                        {{ .Tenant.Postgres.Secret }}.
+                      properties:
+                        drop:
+                          description: |-
+                            Drop removes rendered objects before install, for parts of a chart that
+                            no value turns off. Prefer values; this is the escape hatch.
+                          items:
+                            description: ObjectSelector picks rendered objects by
+                              kind and, optionally, name.
+                            properties:
+                              kind:
+                                minLength: 1
+                                type: string
+                              name:
+                                description: Name of the object. Empty matches every
+                                  object of the kind.
+                                type: string
+                            required:
+                            - kind
+                            type: object
+                          type: array
+                        enable:
+                          description: Enable turns on <name>.enabled toggles.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: set
+                        secrets:
+                          additionalProperties:
+                            additionalProperties:
+                              type: string
+                            type: object
+                          description: |-
+                            Secrets are created in the sandbox namespace before the chart is
+                            installed, for charts that read credentials from Secrets with fixed
+                            names. Keys are Secret names, then data keys. Values are templates like
+                            values; {{ random "name" }} gives a value that stays the same for the
+                            sandbox's life.
+                          type: object
+                        values:
+                          description: Values are merged into the chart values for
+                            this mode.
+                          x-kubernetes-preserve-unknown-fields: true
+                      type: object
+                  type: object
+                description: Core maps each core service the app uses to its wiring.
+                type: object
+              gateway:
+                description: |-
+                  Gateway is the Gateway API implementation the app is deployed with.
+                  On a cluster with no gateway yet, the first sandbox installs it; a
+                  cluster running the other one refuses the sandbox. Empty: whatever the
+                  cluster runs, or Portus on a cluster with none.
+                enum:
+                - envoy
+                - portus
+                type: string
+              images:
+                description: Images the app can build.
+                items:
+                  description: |-
+                    ImageBuild describes one image k8scmdr builds locally and pushes to the
+                    cluster's registry, and where the chart expects its repository and tag.
+                  properties:
+                    context:
+                      default: .
+                      description: Context is the build context directory, relative
+                        to the source root.
+                      type: string
+                    dockerfile:
+                      default: Dockerfile
+                      description: Dockerfile path, relative to the context.
+                      type: string
+                    ko:
+                      description: |-
+                        Ko builds a Go main package with ko instead of a Dockerfile: no Docker
+                        daemon, and native arm64 on Apple Silicon.
+                      properties:
+                        importPath:
+                          description: |-
+                            ImportPath is the main package, relative to the context, such as
+                            ./cmd/app.
+                          minLength: 1
+                          type: string
+                      required:
+                      - importPath
+                      type: object
+                    name:
+                      description: Name identifies the image. With a Project, it must
+                        match a Project image.
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    prepare:
+                      description: |-
+                        Prepare is a command run in the source directory before the build,
+                        such as [make, dist] to stage files the Dockerfile copies.
+                      items:
+                        type: string
+                      type: array
+                    repositoryKey:
+                      description: |-
+                        RepositoryKey is the dotted chart values path that receives the pushed
+                        image's repository, such as image.repository.
+                      type: string
+                    tagKey:
+                      description: |-
+                        TagKey is the dotted chart values path that receives the pushed tag,
+                        such as image.tag.
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              valuesFiles:
+                description: |-
+                  ValuesFiles are layered after chart.valuesFiles, relative to this
+                  Project's directory in its catalogue. This is where a sandbox profile
+                  lives without touching the app's repo.
+                items:
+                  type: string
+                type: array
+            required:
+            - chart
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true

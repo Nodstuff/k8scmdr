@@ -1,0 +1,5 @@
+# Set by k8scmdr; see internal/core.
+# The Debian codename in the tag is load-bearing: changing it changes the
+# glibc an existing volume's collations were built with.
+image: pgvector/pgvector:0.8.7-pg17-trixie
+storage: 20Gi

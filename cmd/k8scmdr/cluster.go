@@ -1,0 +1,429 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/route53"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/spf13/cobra"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+	"github.com/Nodstuff/k8scmdr/internal/cluster"
+	"github.com/Nodstuff/k8scmdr/internal/config"
+	"github.com/Nodstuff/k8scmdr/internal/connect"
+	"github.com/Nodstuff/k8scmdr/internal/core"
+	"github.com/Nodstuff/k8scmdr/internal/infra"
+	"github.com/Nodstuff/k8scmdr/internal/kube"
+	"github.com/Nodstuff/k8scmdr/internal/platform"
+	reaperimage "github.com/Nodstuff/k8scmdr/internal/reaper/image"
+	"github.com/Nodstuff/k8scmdr/internal/spec"
+	"github.com/Nodstuff/k8scmdr/internal/state"
+)
+
+func newCluster() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "cluster",
+		Short: "Create, list and destroy clusters that host sandboxes",
+	}
+	cmd.AddCommand(newClusterUp(), newClusterBootstrap(), newClusterDown(), newClusterLs(), newClusterKubeconfig(), newClusterConnect(), clusterGatewayCmd())
+	return cmd
+}
+
+func newClusterUp() *cobra.Command {
+	var file string
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "up -f cluster.yaml",
+		Short: "Create a cluster, or apply changes to an existing one",
+		Long: "Records the cluster in the state bucket, then runs Terraform. Creating an\n" +
+			"EKS cluster takes about 15 minutes and costs money until `cluster down`.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := readCluster(file)
+			if err != nil {
+				return err
+			}
+			m, err := newManager(cmd.Context(), cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			if !yes && !confirm(cmd.InOrStdin(), cmd.ErrOrStderr(), describeUp(c, m)) {
+				return errors.New("cancelled")
+			}
+			start := time.Now()
+			got, err := m.Up(cmd.Context(), c)
+			if err != nil {
+				return fmt.Errorf("cluster %s: %w\nThe record is kept; fix the cause and rerun `cluster up`, or run `cluster down %s`", c.Name, err, c.Name)
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "\n✓ cluster %s is %s after %s\n", got.Name, got.Status.Phase, time.Since(start).Round(time.Second))
+			fmt.Fprintf(out, "  API server: %s\n", got.Status.APIServer)
+			fmt.Fprintf(out, "  export KUBECONFIG=%s\n", m.KubeconfigPath(got.Name))
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Cluster file")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "skip the confirmation prompt")
+	_ = cmd.MarkFlagRequired("file")
+	return cmd
+}
+
+func newClusterBootstrap() *cobra.Command {
+	return &cobra.Command{
+		Use:   "bootstrap NAME",
+		Short: "Install or upgrade the platform layer on an existing cluster, without Terraform",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, err := newManager(cmd.Context(), cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			start := time.Now()
+			c, err := m.Bootstrap(cmd.Context(), args[0])
+			if err != nil {
+				return fmt.Errorf("cluster %s: %w", args[0], err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "\n✓ cluster %s is %s after %s\n", c.Name, c.Status.Phase, time.Since(start).Round(time.Second))
+			return nil
+		},
+	}
+}
+
+func newClusterDown() *cobra.Command {
+	var yes, force bool
+	cmd := &cobra.Command{
+		Use:   "down NAME",
+		Short: "Destroy a cluster and everything Terraform made for it",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := args[0]
+			m, err := newManager(cmd.Context(), cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			c, err := m.Store.Get(cmd.Context(), name)
+			if err != nil {
+				return fmt.Errorf("cluster %s: %w", name, err)
+			}
+			prompt := fmt.Sprintf("Destroy cluster %s (%s, %s, owner %s)? Everything in it is deleted.",
+				name, c.Spec.Provider, region(c), c.Spec.Owner)
+			if !yes && !confirm(cmd.InOrStdin(), cmd.ErrOrStderr(), prompt) {
+				return errors.New("cancelled")
+			}
+			if err := m.Down(cmd.Context(), name, force); err != nil {
+				return fmt.Errorf("cluster %s: %w", name, err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "\n✓ cluster %s destroyed and its records removed\n", name)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "skip the confirmation prompt")
+	cmd.Flags().BoolVar(&force, "force", false, "destroy even if sandboxes remain")
+	return cmd
+}
+
+func newClusterLs() *cobra.Command {
+	return &cobra.Command{
+		Use:     "ls",
+		Aliases: []string{"list"},
+		Short:   "List every cluster in the state bucket",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			m, err := newManager(cmd.Context(), io.Discard)
+			if err != nil {
+				return err
+			}
+			list, err := m.List(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if len(list) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No clusters.")
+				return nil
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			fmt.Fprintln(w, "NAME\tPROVIDER\tREGION\tPHASE\tOWNER\tAGE")
+			for _, c := range list {
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", c.Name, c.Spec.Provider, region(c),
+					c.Status.Phase, c.Spec.Owner, age(c.CreationTimestamp.Time))
+			}
+			return w.Flush()
+		},
+	}
+}
+
+func newClusterKubeconfig() *cobra.Command {
+	return &cobra.Command{
+		Use:   "kubeconfig NAME",
+		Short: "Print the path of a cluster's kubeconfig, writing it first on a machine that has none",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, err := newManager(cmd.Context(), cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			if _, err := m.Kubeconfig(cmd.Context(), args[0]); err != nil {
+				return err
+			}
+			p, err := kubeconfigPath(args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), p)
+			return nil
+		},
+	}
+}
+
+func kubeconfigPath(name string) (string, error) {
+	dir, err := config.Dir()
+	if err != nil {
+		return "", err
+	}
+	return kubeconfigs(dir).Path(name)
+}
+
+func kubeconfigs(configDir string) cluster.Kubeconfigs {
+	return cluster.Kubeconfigs{Dir: filepath.Join(configDir, "kubeconfig"), WireGuardDir: filepath.Join(configDir, "wireguard")}
+}
+
+// tunnelAPI checks name's API answers through this machine's VPN tunnel;
+// it needs no gateway or sandbox, so it works on a cluster just made.
+func tunnelAPI(name string) (string, error) {
+	dir, err := config.Dir()
+	if err != nil {
+		return "", err
+	}
+	addr, ok := kubeconfigs(dir).TunnelAPI(name)
+	switch {
+	case addr == "":
+		return "", fmt.Errorf("no tunnel config for %s; run `k8scmdr vpn join %s`", name, name)
+	case !ok:
+		return addr, fmt.Errorf("%s does not answer", addr)
+	}
+	return addr, nil
+}
+
+func newClusterConnect() *cobra.Command {
+	var httpPort, registryPort int
+	var verbose bool
+	cmd := &cobra.Command{
+		Use:   "connect NAME",
+		Short: "Reach a cluster's sandboxes and registry from this machine",
+		Long: "Serves every sandbox at http://<name>.<cluster>.localhost:PORT and the\n" +
+			"cluster's registry at localhost:PORT, through port-forwards. Nothing is\n" +
+			"exposed outside the cluster. Runs until Ctrl-C.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			kc, err := kubeconfigPath(args[0])
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			log := io.Discard
+			if verbose {
+				log = cmd.ErrOrStderr()
+			}
+			// client-go reports broken forwards as unhandled errors;
+			// connect recovers from them, so they are noise unless -v.
+			utilruntime.ErrorHandlers = []utilruntime.ErrorHandler{
+				func(_ context.Context, err error, msg string, kv ...any) {
+					fmt.Fprintln(log, "connect:", utilruntime.ErrorToString(err, msg, kv...))
+				},
+			}
+			s, err := connect.Start(ctx, connect.Options{
+				Kubeconfig:   kc,
+				HTTPAddr:     fmt.Sprintf("127.0.0.1:%d", httpPort),
+				RegistryAddr: fmt.Sprintf("127.0.0.1:%d", registryPort),
+				Log:          log,
+			})
+			if err != nil {
+				return fmt.Errorf("cluster %s: %w", args[0], err)
+			}
+			g := s.Gateway
+			_, hp, _ := net.SplitHostPort(s.HTTP.String())
+			_, rp, _ := net.SplitHostPort(s.Registry.String())
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Connected to %s. Ctrl-C to stop.\n\n", args[0])
+			fmt.Fprintf(out, "  Sandboxes  http://%s:%s  →  <name>.%s\n", g.LocalHost("<name>"), hp, g.Domain)
+			fmt.Fprintf(out, "  Registry   push localhost:%s/<repo>:<tag>\n", rp)
+			fmt.Fprintf(out, "             pods pull registry.%s/<repo>:<tag>\n", g.Domain)
+			return s.Wait(ctx)
+		},
+	}
+	cmd.Flags().IntVar(&httpPort, "http-port", 8080, "local port for sandboxes")
+	cmd.Flags().IntVar(&registryPort, "registry-port", 5055, "local port for the registry (5000 is taken by AirPlay on macOS)")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "log port-forward activity")
+	return cmd
+}
+
+func readCluster(file string) (*v1alpha1.Cluster, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	docs, err := spec.Parse(f)
+	if err != nil {
+		return nil, err
+	}
+	if len(docs) != 1 || docs[0].Kind != "Cluster" {
+		return nil, fmt.Errorf("%s: want exactly one Cluster document", file)
+	}
+	return docs[0].Object.(*v1alpha1.Cluster), nil
+}
+
+func newManager(ctx context.Context, log io.Writer) (*cluster.Manager, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.RequireState(); err != nil {
+		return nil, err
+	}
+	opts := []func(*awsconfig.LoadOptions) error{awsconfig.WithRegion(cfg.State.Region)}
+	if cfg.AWSProfile != "" {
+		opts = append(opts, awsconfig.WithSharedConfigProfile(cfg.AWSProfile))
+	}
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("loading AWS config: %w", err)
+	}
+	cfgDir, err := config.Dir()
+	if err != nil {
+		return nil, err
+	}
+	cacheDir, err := config.CacheDir()
+	if err != nil {
+		return nil, err
+	}
+	// One provider download (the AWS provider is ~600 MB unpacked) shared by
+	// every cluster's working directory, unless the user already has a cache.
+	tfEnv := map[string]string{}
+	if os.Getenv("TF_PLUGIN_CACHE_DIR") == "" {
+		plugins := filepath.Join(cacheDir, "terraform-plugins")
+		if err := os.MkdirAll(plugins, 0o755); err != nil {
+			return nil, err
+		}
+		tfEnv["TF_PLUGIN_CACHE_DIR"] = plugins
+	}
+	if cfg.AWSProfile != "" {
+		tfEnv["AWS_PROFILE"] = cfg.AWSProfile
+	}
+	return &cluster.Manager{
+		Store: &state.S3{Client: s3.NewFromConfig(awsCfg), Bucket: cfg.State.Bucket},
+		NewRunner: func(name string, b infra.Backend) infra.Runner {
+			return &infra.TerraformRunner{
+				Module:  infra.ModuleEKS,
+				WorkDir: filepath.Join(cacheDir, "clusters", name, "tf"),
+				Backend: b,
+				Env:     tfEnv,
+				Log:     log,
+			}
+		},
+		Caller:            cluster.CallerFromSTS(sts.NewFromConfig(awsCfg)),
+		DefaultTags:       cfg.Tags,
+		RequiredTags:      cfg.RequiredTags,
+		Preflight:         cluster.PreflightEC2(awsCfg),
+		LookupZone:        cluster.ZoneFromRoute53(route53.NewFromConfig(awsCfg)),
+		LoadBalancersGone: cluster.LoadBalancersFromAWS(awsCfg),
+		Platform:          platformFor(cfg, cacheDir, log),
+		PublicIP:          cluster.PublicIPFromAWS,
+		StateBucket:       cfg.State.Bucket,
+		StateRegion:       cfg.State.Region,
+		AWSProfile:        cfg.AWSProfile,
+		KubeconfigDir:     filepath.Join(cfgDir, "kubeconfig"),
+		WireGuardDir:      filepath.Join(cfgDir, "wireguard"),
+		Log:               log,
+	}, nil
+}
+
+func platformFor(cfg *config.Config, cacheDir string, log io.Writer) withReaper {
+	return withReaper{core.Platform{ForClusters: platform.ForClusters{CacheDir: cacheDir, Log: log, ACMEEmail: cfg.ACME.Email, ACMEStaging: cfg.ACME.Staging}}}
+}
+
+// withReaper installs the platform and core, then the reaper, which
+// deletes sandboxes when their ttl passes. It is installed from here, not
+// from core, because the reaper's own binary imports core.
+type withReaper struct{ core.Platform }
+
+func (p withReaper) Install(ctx context.Context, c *v1alpha1.Cluster, kubeconfig string) error {
+	if err := p.Platform.Install(ctx, c, kubeconfig); err != nil {
+		return err
+	}
+	rc, err := kube.RESTConfig(kubeconfig)
+	if err != nil {
+		return err
+	}
+	k, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		return err
+	}
+	return reaperimage.Install(ctx, p.Installer(kubeconfig), rc, k, c, p.Log)
+}
+
+func describeUp(c *v1alpha1.Cluster, m *cluster.Manager) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Create or update EKS cluster %s in %s (Kubernetes %s):\n", c.Name, region(c), c.Spec.EKS.Version)
+	for _, g := range c.Spec.EKS.NodeGroups {
+		capacity := "on-demand"
+		if g.Spot {
+			capacity = "spot"
+		}
+		fmt.Fprintf(&b, "  node group %s: %s, %d–%d nodes, %s\n", g.Name, strings.Join(g.InstanceTypes, ","), g.Min, g.Max, capacity)
+	}
+	fmt.Fprintf(&b, "  plus a VPC with one NAT gateway, all named k8scmdr-%s, in account %s\n", c.Name, c.Spec.AWS.AccountID)
+	fmt.Fprintf(&b, "  state in %s\n", m.Store.Location(c.Name))
+	b.WriteString("This takes about 15 minutes and costs money until `cluster down`. Continue?")
+	return b.String()
+}
+
+func confirm(in io.Reader, out io.Writer, prompt string) bool {
+	fmt.Fprintf(out, "%s [y/N] ", prompt)
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true
+	}
+	return false
+}
+
+func region(c *v1alpha1.Cluster) string {
+	if c.Spec.AWS == nil {
+		return "-"
+	}
+	return aws.ToString(&c.Spec.AWS.Region)
+}
+
+func age(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}

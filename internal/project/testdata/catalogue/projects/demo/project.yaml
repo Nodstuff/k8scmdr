@@ -1,0 +1,25 @@
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Project
+metadata:
+  name: demo
+spec:
+  chart:
+    source: { path: ../../../chart }
+  valuesFiles: [sandbox-values.yaml]
+  images:
+    - { name: demo, repositoryKey: image.repository, tagKey: image.tag }
+  always:
+    values:
+      host: '{{ .Host "app" }}'
+  core:
+    postgres:
+      tenant:
+        values: { url: "{{ .Tenant.postgres.url }}" }
+        secrets:
+          db: { password: "{{ .Tenant.postgres.password }}", session: '{{ random "s" }}' }
+      own:
+        values: { url: "own" }
+  addons:
+    redis: { enable: [redis], requires: [cache] }
+    cache: { enable: [cache] }
+    typo: { enable: [nosuch] }
