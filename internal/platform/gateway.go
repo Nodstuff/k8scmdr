@@ -25,7 +25,7 @@ import (
 
 // The versions this k8scmdr pins. A cluster spec overrides each.
 const (
-	PortusVersion = "0.5.0"
+	PortusVersion = "0.6.0"
 	EnvoyVersion  = "1.10.0"
 	// GatewayAPIVersion is the release Portus PortusVersion is conformance
 	// tested against.

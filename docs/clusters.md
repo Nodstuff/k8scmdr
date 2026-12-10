@@ -245,13 +245,13 @@ refused. There is no second gateway, and no switching on a running cluster.
 spec:
   gateway:
     implementation: portus          # optional: install it with `cluster up`
-    portus: { version: 0.5.0 }      # chart versions, for whichever it gets
+    portus: { version: 0.6.0 }      # chart versions, for whichever it gets
     envoy: { version: 1.10.0 }
     api: { version: v1.7.0, channel: experimental }
 ```
 
 - **Portus:** k8scmdr server-side applies the Gateway API CRDs first
-  (pinned: v1.7.0 experimental, which Portus 0.5.0 is tested against).
+  (pinned: v1.7.0 experimental, which Portus 0.6.0 is tested against).
 - **Envoy:** its chart's own CRDs, unless `api` is set.
 - `core.dex` serves Dex through the gateway, so a cluster listing it needs
   `gateway.implementation`.
