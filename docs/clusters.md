@@ -317,6 +317,13 @@ spec:
   Don't add policies to `portus-system` yourself: one that misses a data
   plane stops metering, and the only sign is a warning in the data plane's
   log.
+- **Watching the ledger link:** each data plane's `/metrics` (port 9090)
+  shows whether it reaches the ledger. Alert on
+  `proxy_ledger_connected{stream="keys"} == 0`, since that stream stays open
+  even with no traffic. Also alert on a growing
+  `proxy_ledger_pending_records`, which is usage that hasn't reached the
+  ledger. `stream="usage"` reads 0 until the first report succeeds, so
+  don't alert on it.
 - **API versions:** Portus 0.6.1 stores its kinds as
   `portus-gateway.dev/v1beta1`. It still serves `v1alpha1`, with a
   deprecation warning, until a later Portus release drops it. Write
