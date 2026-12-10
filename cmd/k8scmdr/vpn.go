@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +20,9 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/Nodstuff/k8scmdr/internal/cluster"
 	"github.com/Nodstuff/k8scmdr/internal/config"
+	"github.com/Nodstuff/k8scmdr/internal/infra"
 	"github.com/Nodstuff/k8scmdr/internal/kube"
 	"github.com/Nodstuff/k8scmdr/internal/platform"
 	"github.com/Nodstuff/k8scmdr/internal/vpn"
@@ -112,7 +115,14 @@ func newVPNJoin() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return m.ClosePublicAPI(cmd.Context(), o.cluster)
+			// Terraform's output is noise here unless it fails.
+			var tfOut bytes.Buffer
+			quietTerraform(m, &tfOut)
+			if err := m.ClosePublicAPI(cmd.Context(), o.cluster); err != nil {
+				_, _ = cmd.ErrOrStderr().Write(tfOut.Bytes())
+				return err
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&o.name, "name", "", "peer name (default <user>-<host>)")
@@ -565,4 +575,16 @@ A CI job on Linux, with --dns so sandbox names resolve through the tunnel:
 	cmd.Flags().StringVarP(&out, "output", "o", "", "where to write the config (default PEER.conf)")
 	cmd.Flags().BoolVar(&dns, "dns", false, "send all DNS through the tunnel (for Linux and CI; macOS uses /etc/resolver from vpn join)")
 	return cmd
+}
+
+// quietTerraform sends m's Terraform output to w instead of the log.
+func quietTerraform(m *cluster.Manager, w io.Writer) {
+	next := m.NewRunner
+	m.NewRunner = func(name string, b infra.Backend) infra.Runner {
+		r := next(name, b)
+		if t, ok := r.(*infra.TerraformRunner); ok {
+			t.Log = w
+		}
+		return r
+	}
 }
