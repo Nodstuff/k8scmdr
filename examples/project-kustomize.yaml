@@ -1,0 +1,18 @@
+# A Project for an app that deploys with kustomize. See docs/projects.md.
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Project
+metadata:
+  name: myapp
+spec:
+  kustomize:
+    source:
+      git: { url: https://example.com/org/myapp, ref: main }
+    path: deploy/overlays/sandbox
+  images:
+    - name: myapp
+      match: example.com/org/myapp
+  always:
+    secrets:
+      db: { password: '{{ random "db" }}' }
+    drop:
+      - { kind: Service, name: debug }

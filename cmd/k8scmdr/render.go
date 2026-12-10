@@ -342,7 +342,11 @@ func printPlan(w io.Writer, p *project.Plan, r *project.Rendered, in project.Inp
 	if in.Project != nil {
 		fmt.Fprintf(t, "project\t%s (%s)\n", in.Project.Project.Name, in.Project.Dir)
 	}
-	fmt.Fprintf(t, "chart\t%s\n", src)
+	if p.Chart.Kustomize != "" {
+		fmt.Fprintf(t, "kustomize\t%s\n", src)
+	} else {
+		fmt.Fprintf(t, "chart\t%s\n", src)
+	}
 	fmt.Fprintf(t, "release\t%s in %s\n", p.Release, p.Namespace)
 	if len(p.Modes) > 0 {
 		var modes []string

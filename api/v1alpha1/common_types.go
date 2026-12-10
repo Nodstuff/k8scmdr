@@ -1,6 +1,6 @@
 package v1alpha1
 
-// ChartSource says where a Helm chart's files come from. Exactly one of path,
+// ChartSource says where a Helm chart's (or a kustomization's) files come from. Exactly one of path,
 // git and oci is set.
 //
 // +kubebuilder:validation:XValidation:rule="[has(self.path), has(self.git), has(self.oci)].filter(x, x).size() == 1",message="set exactly one of path, git and oci"
@@ -88,6 +88,14 @@ type ImageBuild struct {
 	// such as [make, dist] to stage files the Dockerfile copies.
 	// +optional
 	Prepare []string `json:"prepare,omitempty"`
+
+	// Match is, for a kustomize Project, the image the build replaces: every
+	// image: in the rendered workloads whose repository (the reference
+	// without its tag or digest) equals Match is set to the pushed image.
+	// Empty matches a repository equal to Name or ending in /Name. Helm
+	// charts use repositoryKey and tagKey instead.
+	// +optional
+	Match string `json:"match,omitempty"`
 
 	// RepositoryKey is the dotted chart values path that receives the pushed
 	// image's repository, such as image.repository.

@@ -79,6 +79,7 @@ spec: {project: p, target: {cluster: c}}
 
 func TestInvalid(t *testing.T) {
 	const sandboxHead = "apiVersion: k8scmdr.dev/v1alpha1\nkind: Sandbox\nmetadata: {name: s1}\n"
+	const projectHead = "apiVersion: k8scmdr.dev/v1alpha1\nkind: Project\nmetadata: {name: app}\n"
 	const clusterHead = "apiVersion: k8scmdr.dev/v1alpha1\nkind: Cluster\nmetadata: {name: c1}\n"
 	cases := []struct {
 		name, doc, want string
@@ -91,6 +92,13 @@ func TestInvalid(t *testing.T) {
 		{"project and chart", sandboxHead + "spec: {project: p, chart: {source: {path: .}}, target: {cluster: c}}\n", "set exactly one of project and chart"},
 		{"neither project nor chart", sandboxHead + "spec: {target: {cluster: c}}\n", "set exactly one of project and chart"},
 		{"two chart sources", sandboxHead + "spec: {chart: {source: {path: ., oci: {ref: 'oci://x/y'}}}, target: {cluster: c}}\n", "set exactly one of path, git and oci"},
+		{"project with chart and kustomize", projectHead + "spec: {chart: {source: {path: .}}, kustomize: {source: {path: .}}}\n", "set exactly one of chart and kustomize"},
+		{"project with neither", projectHead + "spec: {}\n", "set exactly one of chart and kustomize"},
+		{"kustomize from oci", projectHead + "spec: {kustomize: {source: {oci: {ref: 'oci://x/y'}}}}\n", "can't come from oci"},
+		{"kustomize with valuesFiles", projectHead + "spec: {kustomize: {source: {path: .}}, valuesFiles: [v.yaml]}\n", "valuesFiles can't be used with kustomize"},
+		{"kustomize with always values", projectHead + "spec: {kustomize: {source: {path: .}}, always: {values: {a: 1}}}\n", "spec.always.values: kustomize Projects have no Helm values"},
+		{"kustomize with core enable", projectHead + "spec: {kustomize: {source: {path: .}}, core: {db: {tenant: {enable: [x]}}}}\n", "spec.core.db.tenant.enable: kustomize Projects have no Helm values"},
+		{"kustomize with addon values", projectHead + "spec: {kustomize: {source: {path: .}}, addons: {ui: {values: {a: 1}}}}\n", "spec.addons.ui.values: kustomize Projects have no Helm values"},
 		{"two targets", sandboxHead + "spec: {project: p, target: {cluster: c, dedicated: {provider: k3s}}}\n", "set exactly one of cluster and dedicated"},
 		{"bad core mode", sandboxHead + "spec: {project: p, target: {cluster: c}, core: {postgres: {mode: shared}}}\n", `Unsupported value: "shared"`},
 		{"clone without tenant", sandboxHead + "spec: {project: p, target: {cluster: c}, core: {postgres: {mode: own, data: clone}}}\n", "data: clone needs mode: tenant"},
@@ -126,5 +134,28 @@ func TestTwoZonesWithTwoNodes(t *testing.T) {
 	ngs := docs[0].Object.(*v1alpha1.Cluster).Spec.EKS.NodeGroups
 	if ngs[0].Zones != 2 || ngs[1].Zones != 1 {
 		t.Fatalf("zones = %d, %d; want 2 and the default 1", ngs[0].Zones, ngs[1].Zones)
+	}
+}
+
+func TestKustomizeProjectIsValid(t *testing.T) {
+	docs, err := Parse(strings.NewReader(`
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Project
+metadata: {name: app}
+spec:
+  kustomize:
+    source: {git: {url: 'https://example.com/org/app.git'}}
+    path: overlays/sandbox
+  images: [{name: app, match: example.com/org/app}]
+  always:
+    secrets: {db: {password: '{{ random "pw" }}'}}
+    drop: [{kind: Service, name: debug}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := docs[0].Object.(*v1alpha1.Project)
+	if p.Spec.Chart != nil || p.Spec.Kustomize == nil || p.Spec.Kustomize.Path != "overlays/sandbox" {
+		t.Errorf("spec = %+v", p.Spec)
 	}
 }

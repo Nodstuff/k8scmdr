@@ -1,0 +1,21 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: app}
+  template:
+    metadata:
+      labels: {app: app}
+    spec:
+      initContainers:
+        - name: migrate
+          image: example.com/org/app:1.0
+          args: [migrate]
+      containers:
+        - name: app
+          image: example.com/org/app:1.0
+        - name: proxy
+          image: example.com/org/proxy:2

@@ -20,6 +20,7 @@ import (
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 	"github.com/Nodstuff/k8scmdr/internal/platform"
+	"github.com/Nodstuff/k8scmdr/internal/spec"
 )
 
 // Data is what a Project's values templates can read.
@@ -158,6 +159,9 @@ type Plan struct {
 	Secrets map[string]map[string]string
 	// Drop lists rendered objects to remove before install.
 	Drop []v1alpha1.ObjectSelector
+	// Images are the built images a kustomize Project's workloads are
+	// pointed at. A Helm chart is pointed at them through Values instead.
+	Images []ImageRewrite
 }
 
 // Input is a Sandbox and, unless it points straight at a chart, its Project.
@@ -178,23 +182,47 @@ func Prepare(ctx context.Context, f *Fetcher, in Input) (*Plan, error) {
 		in.Data.Random = NewRandoms(nil)
 	}
 
-	var ref v1alpha1.ChartRef
+	var (
+		ref  v1alpha1.ChartRef
+		kref *v1alpha1.KustomizeRef
+	)
 	base := in.SandboxDir
 	switch {
 	case s.Spec.Chart != nil:
 		ref = *s.Spec.Chart
 	case in.Project != nil:
-		ref = in.Project.Project.Spec.Chart
+		proj := in.Project.Project
+		if errs := spec.ValidateProject(proj); len(errs) > 0 {
+			return nil, fmt.Errorf("project %s:\n  - %s", proj.Name, strings.Join(errs, "\n  - "))
+		}
 		base = in.Project.Dir
+		p.Release = proj.Name
+		if proj.Spec.Kustomize != nil {
+			k := *proj.Spec.Kustomize
+			if s.Spec.Source != nil {
+				k.Source = *s.Spec.Source
+				base = in.SandboxDir
+			}
+			kref = &k
+			break
+		}
+		ref = *proj.Spec.Chart
 		if s.Spec.Source != nil {
 			ref.Source = *s.Spec.Source
 			base = in.SandboxDir
 		}
-		p.Release = in.Project.Project.Name
 	default:
 		return nil, fmt.Errorf("sandbox %s names project %q, which was not loaded", s.Name, s.Spec.Project)
 	}
-	ch, err := f.Chart(ctx, ref, base)
+	var (
+		ch  *Chart
+		err error
+	)
+	if kref != nil {
+		ch, err = f.Kustomization(ctx, p.Release, *kref, base)
+	} else {
+		ch, err = f.Chart(ctx, ref, base)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -237,8 +265,10 @@ func Prepare(ctx context.Context, f *Fetcher, in Input) (*Plan, error) {
 	for _, l := range p.Layers {
 		p.Values = merge(p.Values, l.Values)
 	}
-	if err := p.checkToggles(); err != nil {
-		return nil, err
+	if ch.Kustomize == "" {
+		if err := p.checkToggles(); err != nil {
+			return nil, err
+		}
 	}
 	return p, nil
 }
@@ -330,7 +360,8 @@ func (p *Plan) chartLayers(in Input, add func(string, map[string]any)) error {
 	return nil
 }
 
-// imageLayer points the chart at each image the sandbox builds.
+// imageLayer points the chart at each image the sandbox builds: through
+// values for a chart, through p.Images for a kustomization.
 func (p *Plan) imageLayer(in Input, add func(string, map[string]any)) error {
 	var defs map[string]v1alpha1.ImageBuild
 	if in.Project != nil {
@@ -340,6 +371,7 @@ func (p *Plan) imageLayer(in Input, add func(string, map[string]any)) error {
 		}
 	}
 	v := map[string]any{}
+	kustomize := p.Chart != nil && p.Chart.Kustomize != ""
 	for _, b := range in.Sandbox.Spec.Build {
 		if defs != nil {
 			d, ok := defs[b.Name]
@@ -352,10 +384,17 @@ func (p *Plan) imageLayer(in Input, add func(string, map[string]any)) error {
 			if b.TagKey == "" {
 				b.TagKey = d.TagKey
 			}
+			if b.Match == "" {
+				b.Match = d.Match
+			}
 		}
 		img, ok := in.Data.Images[b.Name]
 		if !ok {
 			return fmt.Errorf("image %q has not been pushed", b.Name)
+		}
+		if kustomize {
+			p.Images = append(p.Images, ImageRewrite{Name: b.Name, Match: b.Match, Ref: img.Repository + ":" + img.Tag})
+			continue
 		}
 		if b.RepositoryKey == "" {
 			return fmt.Errorf("image %q: set repositoryKey so k8scmdr knows which value takes the image", b.Name)

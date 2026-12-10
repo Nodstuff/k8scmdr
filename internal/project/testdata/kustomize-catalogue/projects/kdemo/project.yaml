@@ -1,0 +1,15 @@
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Project
+metadata:
+  name: kdemo
+spec:
+  kustomize:
+    source: { path: ../../../kustomize }
+    path: overlays/sandbox
+  images:
+    - { name: app, match: example.com/org/app }
+  always:
+    secrets:
+      db: { password: '{{ random "db" }}' }
+    drop:
+      - { kind: Service, name: debug }
