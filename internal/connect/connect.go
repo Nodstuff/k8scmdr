@@ -17,6 +17,7 @@ import (
 	"net/http/httputil"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,7 +41,10 @@ type Options struct {
 	// RegistryAddr serves Zot, such as "127.0.0.1:5055". Not 5000: macOS's
 	// AirPlay receiver holds it.
 	RegistryAddr string
-	Log          io.Writer
+	// AnyPortIfBusy listens on a free port instead when HTTPAddr's or
+	// RegistryAddr's port is taken: for defaults, not ports someone chose.
+	AnyPortIfBusy bool
+	Log           io.Writer
 }
 
 // Gateway is what the connection serves.
@@ -134,11 +138,11 @@ func Start(ctx context.Context, o Options) (*Session, error) {
 	gwFwd := kube.NewForwarder(cfg, k, gwSvc.ns, gwSvc.name, 80, log)
 	zot := kube.NewForwarder(cfg, k, platform.Namespace, "zot", 5000, log)
 
-	httpLn, err := net.Listen("tcp", o.HTTPAddr)
+	httpLn, err := listen(o.HTTPAddr, o.AnyPortIfBusy)
 	if err != nil {
 		return nil, err
 	}
-	regLn, err := net.Listen("tcp", o.RegistryAddr)
+	regLn, err := listen(o.RegistryAddr, o.AnyPortIfBusy)
 	if err != nil {
 		httpLn.Close()
 		return nil, err
@@ -300,4 +304,18 @@ func gatewayService(ctx context.Context, k kubernetes.Interface) (svcRef, error)
 		}
 	}
 	return svcRef{}, fmt.Errorf("no k8scmdr-gateway Service: run `k8scmdr cluster up`")
+}
+
+// listen listens on addr, or on a free port of the same host when addr's
+// port is taken and anyPort is set.
+func listen(addr string, anyPort bool) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err == nil || !anyPort || !errors.Is(err, syscall.EADDRINUSE) {
+		return ln, err
+	}
+	host, _, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil {
+		return nil, err
+	}
+	return net.Listen("tcp", net.JoinHostPort(host, "0"))
 }

@@ -253,7 +253,10 @@ func newClusterConnect() *cobra.Command {
 				Kubeconfig:   kc,
 				HTTPAddr:     fmt.Sprintf("127.0.0.1:%d", httpPort),
 				RegistryAddr: fmt.Sprintf("127.0.0.1:%d", registryPort),
-				Log:          log,
+				// A default port that is taken (8080 often is) gives way to
+				// a free one; a port given with a flag does not.
+				AnyPortIfBusy: !cmd.Flags().Changed("http-port") && !cmd.Flags().Changed("registry-port"),
+				Log:           log,
 			})
 			if err != nil {
 				return fmt.Errorf("cluster %s: %w", args[0], err)
@@ -269,7 +272,7 @@ func newClusterConnect() *cobra.Command {
 			return s.Wait(ctx)
 		},
 	}
-	cmd.Flags().IntVar(&httpPort, "http-port", 8080, "local port for sandboxes")
+	cmd.Flags().IntVar(&httpPort, "http-port", 8080, "local port for sandboxes; a free one when the default is taken")
 	cmd.Flags().IntVar(&registryPort, "registry-port", 5055, "local port for the registry (5000 is taken by AirPlay on macOS)")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "log port-forward activity")
 	return cmd

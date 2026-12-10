@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"net"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,5 +53,25 @@ func TestFindGateway(t *testing.T) {
 	}
 	if h := got.LocalHost("hello"); h != "hello.dev-euw2.localhost" {
 		t.Fatalf("LocalHost = %s", h)
+	}
+}
+
+func TestListenFallsBackOnlyWhenAllowed(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	addr := taken.Addr().String()
+	if _, err := listen(addr, false); err == nil {
+		t.Fatal("a chosen port that is taken must fail")
+	}
+	ln, err := listen(addr, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if ln.Addr().String() == addr {
+		t.Fatalf("listened on the taken port %s", addr)
 	}
 }
