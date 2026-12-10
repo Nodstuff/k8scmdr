@@ -185,10 +185,12 @@ func Components(o Options) []Component {
 
 // zotConfig keeps images on the volume and collects garbage; there is no
 // auth because Zot is reachable only inside the cluster and on each node's
-// localhost.
+// localhost. Zot's server stops reading a request, and writing a response,
+// after 60s unless told otherwise: a layer of a few hundred MB pushed over
+// the VPN, or pulled by a busy node, takes longer, and the upload is lost.
 const zotConfig = `{
   "storage": { "rootDirectory": "/var/lib/registry", "gc": true, "dedupe": true },
-  "http": { "address": "0.0.0.0", "port": "5000" },
+  "http": { "address": "0.0.0.0", "port": "5000", "readTimeout": "1h", "writeTimeout": "1h" },
   "log": { "level": "info" }
 }`
 

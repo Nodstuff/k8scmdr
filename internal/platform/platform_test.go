@@ -1,8 +1,10 @@
 package platform
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 )
@@ -260,6 +262,24 @@ func TestLedgerNetworkPolicy(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+// Zot's 60s default cuts off large layer uploads and slow pulls.
+func TestZotAllowsLongTransfers(t *testing.T) {
+	var cfg struct {
+		HTTP struct {
+			ReadTimeout  string `json:"readTimeout"`
+			WriteTimeout string `json:"writeTimeout"`
+		} `json:"http"`
+	}
+	if err := json.Unmarshal([]byte(zotConfig), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{cfg.HTTP.ReadTimeout, cfg.HTTP.WriteTimeout} {
+		if v, err := time.ParseDuration(d); err != nil || v < 30*time.Minute {
+			t.Errorf("zot timeouts = %+v, want at least 30m each", cfg.HTTP)
 		}
 	}
 }
