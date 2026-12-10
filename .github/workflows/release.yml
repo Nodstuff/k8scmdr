@@ -11,6 +11,12 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
+      # Four targets of a large dependency tree outgrow the runner's free
+      # disk; drop SDKs this job does not use (about 30 GB).
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0          # goreleaser builds the changelog from history
@@ -20,6 +26,6 @@ jobs:
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
-          args: release --clean
+          args: release --clean --parallelism 2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
