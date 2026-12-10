@@ -82,6 +82,13 @@ type Platform interface {
 	Teardown(ctx context.Context, c *v1alpha1.Cluster, kubeconfig string) error
 }
 
+// OperatorGuard is a Platform that can refuse a spec that turns an operator
+// off while objects of its kinds remain. Up asks before Terraform changes
+// anything, since turning external-secrets off also removes its IAM role.
+type OperatorGuard interface {
+	CheckOperators(ctx context.Context, prev, next *v1alpha1.Cluster, kubeconfig string) error
+}
+
 // List returns every cluster record.
 func (m *Manager) List(ctx context.Context) ([]*v1alpha1.Cluster, error) {
 	return m.Store.List(ctx)
@@ -167,6 +174,16 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 			fmt.Fprintf(m.log(), "note: no public Route53 zone for %s yet, so no wildcard certificate; sandboxes get HTTP only\n", c.Spec.DNS.Zone)
 		}
 		c.Status.HostedZoneID = id
+	}
+
+	if g, ok := m.Platform.(OperatorGuard); ok && prev != nil && removesOperator(prev, c) {
+		kc, err := m.reach(c.Name)
+		if err != nil {
+			return nil, fmt.Errorf("checking that no object uses the operators being removed: %w", err)
+		}
+		if err := g.CheckOperators(ctx, prev, c, kc); err != nil {
+			return nil, err
+		}
 	}
 
 	c.Status.Phase = "Provisioning"
@@ -390,7 +407,19 @@ func Vars(c *v1alpha1.Cluster) map[string]any {
 		"registry_host":                registryHost(c),
 		"owner":                        c.Spec.Owner,
 		"hosted_zone_id":               c.Status.HostedZoneID,
+		"external_secrets":             c.Spec.Operators != nil && c.Spec.Operators.ExternalSecrets != nil,
 	}
+}
+
+// removesOperator is whether next turns off an operator prev has on.
+func removesOperator(prev, next *v1alpha1.Cluster) bool {
+	on := func(c *v1alpha1.Cluster) (cnpg, eso bool) {
+		o := c.Spec.Operators
+		return o != nil && o.CloudNativePG != nil, o != nil && o.ExternalSecrets != nil
+	}
+	pc, pe := on(prev)
+	nc, ne := on(next)
+	return (pc && !nc) || (pe && !ne)
 }
 
 // AWSName is what the eks module names a cluster's AWS resources, including

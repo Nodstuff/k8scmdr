@@ -54,7 +54,7 @@ spec:
                     x-kubernetes-list-type: set
                 type: object
               addons:
-                description: Addons are cluster-level add-ons, such as external-secrets.
+                description: Addons is reserved and not used; see operators.
                 items:
                   type: string
                 type: array
@@ -322,6 +322,38 @@ spec:
                         - type: string
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
+                    type: object
+                type: object
+              operators:
+                description: |-
+                  Operators installs opt-in operators for projects that bring their own
+                  custom resources: CloudNativePG, external-secrets. Default: none.
+                properties:
+                  cloudnativePG:
+                    description: |-
+                      CloudNativePG runs the CloudNativePG operator in cnpg-system, so a
+                      project can have its own Postgres clusters (replicas, failover).
+                    properties:
+                      version:
+                        description: |-
+                          Version of the operator's Helm chart. Empty: the version this k8scmdr
+                          pins.
+                        pattern: ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+                        type: string
+                    type: object
+                  externalSecrets:
+                    description: |-
+                      ExternalSecrets runs external-secrets in external-secrets, with a
+                      ClusterSecretStore named aws-secrets-manager and one named
+                      aws-parameter-store. Their AWS access is limited to secrets named
+                      k8scmdr/<cluster>/* and parameters named /k8scmdr/<cluster>/*.
+                    properties:
+                      version:
+                        description: |-
+                          Version of the operator's Helm chart. Empty: the version this k8scmdr
+                          pins.
+                        pattern: ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+                        type: string
                     type: object
                 type: object
               owner:

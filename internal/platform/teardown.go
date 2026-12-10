@@ -10,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -21,12 +22,16 @@ var keepNamespaces = []string{"default", "kube-system", "kube-public", "kube-nod
 // state, so `terraform destroy` leaves nothing behind, in an order that
 // keeps its own connection up until the end:
 //
-//  1. every namespace but the system ones and k8scmdr's own, and with them
-//     pods, LoadBalancer Services and PVCs;
-//  2. in k8scmdr's namespace, every workload but the VPN server, then every
+//  1. every custom resource of the operators (CloudNativePG clusters,
+//     ExternalSecrets and the rest), while the operators still run to
+//     finalize them, waiting until they are gone;
+//  2. every namespace but the system ones, the operators' and k8scmdr's own,
+//     and with them pods, LoadBalancer Services and PVCs; then the
+//     operators' namespaces;
+//  3. in k8scmdr's namespace, every workload but the VPN server, then every
 //     PVC left in the cluster, then it waits for every PersistentVolume, and
 //     so every EBS volume, to be gone;
-//  3. k8scmdr's namespace, VPN included, without waiting: the API may only
+//  4. k8scmdr's namespace, VPN included, without waiting: the API may only
 //     be reachable through that VPN. Its load balancer is deleted by EKS's
 //     control plane; the caller checks AWS that it is gone.
 func (in *Installer) Teardown(ctx context.Context) error {
@@ -38,15 +43,30 @@ func (in *Installer) Teardown(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return in.teardown(ctx, k)
+	d, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return err
+	}
+	return in.teardown(ctx, k, operatorClients{disc: k.Discovery(), dyn: d})
 }
 
-func (in *Installer) teardown(ctx context.Context, k kubernetes.Interface) error {
+func (in *Installer) teardown(ctx context.Context, k kubernetes.Interface, oc operatorClients) error {
 	timeout := in.Timeout
 	if timeout == 0 {
 		timeout = 10 * time.Minute
 	}
 
+	if err := oc.deleteOperatorObjects(ctx, func(f string, a ...any) { fmt.Fprintf(in.log(), f, a...) }, timeout); err != nil {
+		return err
+	}
+	keep := append(slices.Clone(keepNamespaces), Namespace)
+	for _, op := range allOperators {
+		keep = append(keep, op.Namespace)
+	}
+	if err := in.deleteNamespaces(ctx, k, timeout, keep); err != nil {
+		return err
+	}
+	// Nothing needs the operators now.
 	if err := in.deleteNamespaces(ctx, k, timeout, append(slices.Clone(keepNamespaces), Namespace)); err != nil {
 		return err
 	}

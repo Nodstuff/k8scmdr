@@ -100,13 +100,15 @@ replica land on one node.
 
 `cluster down` takes things apart in the order that leaves nothing behind:
 
-1. Every sandbox and other non-system namespace.
-2. The platform's workloads, except the VPN, which still carries the API.
-3. Every volume, waiting until the EBS volumes are gone.
-4. The platform's namespace, VPN included.
-5. A wait until the cluster's load balancers have left AWS, so Terraform
+1. Every CloudNativePG and external-secrets object, with their operators
+   still running to finalize them, until they are gone.
+2. Every sandbox and other non-system namespace, then the operators'.
+3. The platform's workloads, except the VPN, which still carries the API.
+4. Every volume, waiting until the EBS volumes are gone.
+5. The platform's namespace, VPN included.
+6. A wait until the cluster's load balancers have left AWS, so Terraform
    can delete the VPC.
-6. `terraform destroy`.
+7. `terraform destroy`.
 
 `cluster down` refuses while sandboxes remain. If the public endpoint is
 closed, it also needs the tunnel up: it refuses to start without it, rather
@@ -127,6 +129,7 @@ SDK (no `helm` binary needed). Every chart is pinned in `internal/platform`.
 | the VPN | With `vpn: {}`: WireGuard and DNS; see [sharing.md](sharing.md). |
 | the gateway | None at first; see below. |
 | the core | With `spec.core`: shared Postgres, NATS and Dex; see [projects.md](projects.md). |
+| operators | With `spec.operators`: CloudNativePG, external-secrets; see below. |
 
 The platform also adds a block to the cluster's CoreDNS that answers every
 `*.<cluster>.<zone>` name with the gateway, so pods reach a sandbox, Dex or
@@ -136,6 +139,85 @@ NetworkPolicy is enforced: the VPC CNI add-on runs with
 `enableNetworkPolicy`. (EKS leaves it off by default, and then accepts every
 NetworkPolicy and ignores it.) The registry route takes request bodies up to
 100 GiB, so large image layers push through the gateway.
+
+## Operators
+
+A project may bring its own custom resources, such as a CloudNativePG
+`Cluster` with two instances and failover, or an `ExternalSecret`. For that
+the cluster needs the operator. Both are off until you set them, even to `{}`:
+
+```yaml
+spec:
+  operators:
+    cloudnativePG: {}      # CloudNativePG, in cnpg-system
+    externalSecrets: {}    # external-secrets, in external-secrets
+```
+
+Run `cluster up` after you change it. Each chart is pinned in
+`internal/platform`; `version:` under an operator picks another chart
+version. The operators are installed after cert-manager and before the
+gateway.
+
+A project that renders one of these kinds on a cluster without its operator
+is refused before anything is installed. The message names the field to set:
+
+```
+the cluster does not serve postgresql.cnpg.io/v1 Cluster; set spec.operators.cloudnativePG on the cluster and run `k8scmdr cluster up`
+```
+
+### external-secrets and AWS
+
+`externalSecrets` also gives the operator AWS access. Terraform creates an
+IAM role and an EKS Pod Identity association for the `external-secrets`
+service account. No keys are stored in the cluster. The role may read:
+
+- Secrets Manager secrets named `k8scmdr/<cluster>/*`
+  (`GetSecretValue`, `DescribeSecret`, `ListSecretVersionIds`);
+- Parameter Store parameters named `/k8scmdr/<cluster>/*`
+  (`GetParameter`, `GetParameters`).
+
+Nothing else in the account is readable. This is the naming rule: **name a
+secret `k8scmdr/<cluster>/<anything>`**, or the operator cannot see it. Keep
+secrets in the cluster's region. A secret encrypted with your own KMS key also
+needs a grant on that key; the default `aws/secretsmanager` key works as is.
+
+The platform installs two `ClusterSecretStore` objects with no credentials,
+so the AWS SDK's default chain finds the Pod Identity role
+([ESO's AWS access guide](https://external-secrets.io/latest/provider/aws-access/)
+describes this setup):
+
+| Store | Reads |
+|---|---|
+| `aws-secrets-manager` | Secrets Manager, in the cluster's region |
+| `aws-parameter-store` | Parameter Store, in the cluster's region |
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: db
+spec:
+  secretStoreRef: { kind: ClusterSecretStore, name: aws-secrets-manager }
+  target: { name: db }
+  data:
+    - secretKey: password
+      remoteRef: { key: k8scmdr/dev/app/db-password }   # cluster "dev"
+```
+
+### Turning one off
+
+Remove it from the spec and run `cluster up`. k8scmdr uninstalls the operator,
+its namespace and, for external-secrets, the IAM role. It refuses while any
+object of the operator's kinds remains, and says which. It checks first,
+before Terraform changes anything. Removing CloudNativePG would leave every
+database cluster running with nothing to repair or fail it over. Removing
+external-secrets deletes its CRDs, and with them every `ExternalSecret` and
+the Secrets they made. Delete those yourself first. The two stores k8scmdr
+installs do not count.
+
+`cluster down` deletes these objects itself, before anything else, while the
+operators can still finalize them. CloudNativePG's volumes go with their
+clusters, and then with the rest of the cluster's volumes.
 
 ## Gateway
 

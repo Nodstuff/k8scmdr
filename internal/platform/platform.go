@@ -65,6 +65,8 @@ type Options struct {
 	Gateway GatewayOptions
 	// Admins may change every sandbox; see sandbox.Admins.
 	Admins []string
+	// Operators are the opt-in operators to install; see OperatorsFor.
+	Operators OperatorsOptions
 }
 
 // VPNOptions configure the WireGuard server.
@@ -101,7 +103,9 @@ type Component struct {
 }
 
 // Components lists the releases in install order: CRDs before the objects
-// that use them.
+// that use them. The operators come right after cert-manager, so their CRDs
+// exist before the k8scmdr-platform chart renders objects of their kinds (the
+// external-secrets stores).
 func Components(o Options) []Component {
 	storage := o.RegistryStorage
 	if storage == "" {
@@ -112,6 +116,7 @@ func Components(o Options) []Component {
 		"zone":      o.Zone,
 		"gateway":   o.Gateway.values(),
 		"ownership": map[string]any{"admins": o.Admins},
+		"operators": o.Operators.values(),
 	}
 	if o.TLS != nil {
 		own["tls"] = map[string]any{
@@ -150,7 +155,7 @@ func Components(o Options) []Component {
 				"extraArgs": []any{"--issuer-ambient-credentials"},
 			},
 		},
-	}, gateway, []Component{
+	}, o.Operators.components(), gateway, []Component{
 		{
 			Release:   "zot",
 			Namespace: Namespace,
@@ -301,7 +306,7 @@ func (f ForClusters) EnsureGateway(ctx context.Context, c *v1alpha1.Cluster, kub
 // gatewayOnly it applies just what the gateway changes: the Gateway API
 // CRDs, the implementation and the k8scmdr-platform chart.
 func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfig string, k kubernetes.Interface, impl v1alpha1.GatewayImplementation, gatewayOnly bool) error {
-	o := Options{Cluster: c.Name, Zone: c.Spec.DNS.Zone, Admins: admins(c)}
+	o := Options{Cluster: c.Name, Zone: c.Spec.DNS.Zone, Admins: admins(c), Operators: OperatorsFor(c)}
 	if impl != "" {
 		o.Gateway = GatewayFor(c, impl)
 		if err := o.Gateway.validate(); err != nil {
@@ -339,6 +344,12 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 	}
 	if err := f.Installer(kubeconfig).Apply(ctx, cs...); err != nil {
 		return err
+	}
+	if !gatewayOnly {
+		// After the platform chart, which no longer renders the stores.
+		if err := f.removeOperators(ctx, kubeconfig, o.Operators); err != nil {
+			return err
+		}
 	}
 	if impl == "" {
 		return nil

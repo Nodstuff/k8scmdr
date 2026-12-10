@@ -1,0 +1,74 @@
+package cluster
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+)
+
+func TestVarsExternalSecretsRole(t *testing.T) {
+	c := eksCluster()
+	if Vars(c)["external_secrets"] != false {
+		t.Errorf("external_secrets = %v without operators, want false", Vars(c)["external_secrets"])
+	}
+	c.Spec.Operators = &v1alpha1.OperatorsSpec{CloudNativePG: &v1alpha1.OperatorSpec{}}
+	if Vars(c)["external_secrets"] != false {
+		t.Error("CloudNativePG alone must not create the external-secrets role")
+	}
+	c.Spec.Operators.ExternalSecrets = &v1alpha1.OperatorSpec{}
+	if Vars(c)["external_secrets"] != true {
+		t.Error("externalSecrets: {} must create the role")
+	}
+}
+
+type guardPlatform struct {
+	fakePlatform
+	checked []string
+	err     error
+}
+
+func (g *guardPlatform) CheckOperators(_ context.Context, _, _ *v1alpha1.Cluster, kc string) error {
+	g.checked = append(g.checked, filepath.Base(kc))
+	return g.err
+}
+
+// Turning an operator off is checked against the cluster before Terraform
+// removes anything, such as external-secrets' IAM role.
+func TestUpChecksOperatorRemovalBeforeTerraform(t *testing.T) {
+	ctx := context.Background()
+	m, run, _ := newManager(t, "203.0.113.7")
+	g := &guardPlatform{}
+	m.Platform = g
+	with := eksCluster()
+	with.Spec.Operators = &v1alpha1.OperatorsSpec{ExternalSecrets: &v1alpha1.OperatorSpec{}}
+	if _, err := m.Up(ctx, with); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Up(ctx, with); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.checked) != 0 {
+		t.Fatalf("checked %v when nothing was removed", g.checked)
+	}
+	applies := len(run.applied)
+
+	g.err = errors.New("operator still in use")
+	if _, err := m.Up(ctx, eksCluster()); err == nil || !strings.Contains(err.Error(), "still in use") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(run.applied) != applies {
+		t.Fatal("terraform ran although the operator is in use")
+	}
+	g.err = nil
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	last := run.applied[len(run.applied)-1]
+	if len(g.checked) != 2 || last["external_secrets"] != false {
+		t.Fatalf("checked %v; vars %v", g.checked, last)
+	}
+}

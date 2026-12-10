@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+
+	"github.com/Nodstuff/k8scmdr/internal/platform"
 )
 
 // Problem is something in a render that stops it running as a namespace
@@ -52,6 +54,16 @@ func StaticScope(_, kind string) (bool, bool) {
 	return true, true
 }
 
+// unserved says why the cluster lacks o's kind, naming the Cluster spec field
+// that installs its operator when k8scmdr has one.
+func unserved(o Object) string {
+	msg := fmt.Sprintf("the cluster does not serve %s %s", o.APIVersion, o.Kind)
+	if f := platform.OperatorForGroup(o.APIVersion); f != "" {
+		return fmt.Sprintf("%s; set spec.operators.%s on the cluster and run `k8scmdr cluster up`", msg, f)
+	}
+	return msg + "; its operator or CRD is missing"
+}
+
 // Check lists what stops r running in namespace ns next to other sandboxes:
 // cluster-scoped objects, objects aimed at another namespace, CRDs in crds/,
 // and, when scope comes from a live cluster, kinds it does not serve.
@@ -76,7 +88,7 @@ func Check(r *Rendered, ns string, scope Scope) []Problem {
 		namespaced, known := scope(o.APIVersion, o.Kind)
 		switch {
 		case !known:
-			out = append(out, Problem{o, fmt.Sprintf("the cluster does not serve %s %s; its operator or CRD is missing", o.APIVersion, o.Kind)})
+			out = append(out, Problem{o, unserved(o)})
 		case !namespaced:
 			out = append(out, Problem{o, "cluster-scoped: two sandboxes would fight over it; turn it off and rely on the cluster's copy"})
 		case o.Namespace != "" && o.Namespace != ns:
