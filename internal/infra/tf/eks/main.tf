@@ -197,6 +197,9 @@ module "external_secrets_pod_identity" {
 
   name = "${local.aws_name}-external-secrets"
 
+  # The module builds a policy from policy_statements but attaches it only
+  # with this set; without it the role can read nothing.
+  attach_custom_policy = true
   policy_statements = [
     {
       sid       = "ReadClusterSecrets"

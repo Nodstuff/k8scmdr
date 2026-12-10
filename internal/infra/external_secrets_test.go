@@ -24,6 +24,8 @@ func TestExternalSecretsRoleIsScopedToTheCluster(t *testing.T) {
 	}
 	for _, want := range []string{
 		"count   = var.external_secrets ? 1 : 0",
+		// policy_statements are only attached with this.
+		"attach_custom_policy = true",
 		`"secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:ListSecretVersionIds"`,
 		`"arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:k8scmdr/${var.name}/*"`,
 		`"ssm:GetParameter", "ssm:GetParameters"`,
