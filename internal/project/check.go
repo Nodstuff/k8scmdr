@@ -65,7 +65,7 @@ func unserved(o Object) string {
 }
 
 // Check lists what stops r running in namespace ns next to other sandboxes:
-// cluster-scoped objects, objects aimed at another namespace, CRDs in crds/,
+// cluster-scoped objects the Project does not list in spec.clusterScoped, objects aimed at another namespace, CRDs in crds/,
 // and, when scope comes from a live cluster, kinds it does not serve.
 func Check(r *Rendered, ns string, scope Scope) []Problem {
 	if scope == nil {
@@ -89,8 +89,10 @@ func Check(r *Rendered, ns string, scope Scope) []Problem {
 		switch {
 		case !known:
 			out = append(out, Problem{o, unserved(o)})
+		case !namespaced && r.Allowed(o.Kind, o.Name):
+			// The Project says it may create this one.
 		case !namespaced:
-			out = append(out, Problem{o, "cluster-scoped: two sandboxes would fight over it; turn it off and rely on the cluster's copy"})
+			out = append(out, Problem{o, "cluster-scoped: two sandboxes would fight over it; turn it off and rely on the cluster's copy (or, if the Project owns it, list it under spec.clusterScoped)"})
 		case o.Namespace != "" && o.Namespace != ns:
 			out = append(out, Problem{o, fmt.Sprintf("writes to namespace %s, outside the sandbox", o.Namespace)})
 		}

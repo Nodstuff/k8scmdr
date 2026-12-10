@@ -58,6 +58,12 @@ func TestOwnershipPolicy(t *testing.T) {
 	}
 	alice, bob, admin := as(sso+"alice@example.com"), as(sso+"bob@example.com"), as(sso+"tmeaney@example.com")
 	reaper := as("system:serviceaccount:k8scmdr-system:k8scmdr-reaper")
+	// An app's hub: a service account in the sandbox, which creates the
+	// extra namespaces the sandbox owns.
+	hub := as("system:serviceaccount:sbx-a:hub")
+	owned := func(name, owner string) *corev1.Namespace {
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"k8scmdr.dev/owner": owner, "k8scmdr.dev/sandbox": "a"}}}
+	}
 	ns := func(name, owner string) *corev1.Namespace {
 		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"k8scmdr.dev/owner": owner}}}
 	}
@@ -123,6 +129,49 @@ func TestOwnershipPolicy(t *testing.T) {
 		}, true},
 		{"bob can delete a ClusterRole", func() error {
 			return bob.RbacV1().ClusterRoles().Delete(ctx, "x", metav1.DeleteOptions{})
+		}, true},
+		// Namespaces a sandbox owns beyond its own: labelled for the sandbox
+		// and its owner, they are protected like the sandbox's own.
+		{"the app's hub creates a namespace for alice's sandbox", func() error {
+			_, err := hub.CoreV1().Namespaces().Create(ctx, owned("app-x", "alice"), metav1.CreateOptions{})
+			return err
+		}, true},
+		{"alice deploys into an owned namespace", func() error {
+			_, err := alice.CoreV1().ConfigMaps("app-x").Create(ctx, cm, metav1.CreateOptions{})
+			return err
+		}, true},
+		{"the hub deploys into an owned namespace", func() error {
+			c := cm.DeepCopy()
+			c.Name = "hub"
+			_, err := hub.CoreV1().ConfigMaps("app-x").Create(ctx, c, metav1.CreateOptions{})
+			return err
+		}, true},
+		{"bob cannot deploy into an owned namespace", func() error {
+			c := cm.DeepCopy()
+			c.Name = "y"
+			_, err := bob.CoreV1().ConfigMaps("app-x").Create(ctx, c, metav1.CreateOptions{})
+			return err
+		}, false},
+		{"bob cannot take an owned namespace by relabelling it", func() error {
+			_, err := bob.CoreV1().Namespaces().Patch(ctx, "app-x", types.MergePatchType, []byte(`{"metadata":{"labels":{"k8scmdr.dev/owner":"bob"}}}`), metav1.PatchOptions{})
+			return err
+		}, false},
+		{"bob cannot delete an owned namespace", func() error {
+			return bob.CoreV1().Namespaces().Delete(ctx, "app-x", metav1.DeleteOptions{})
+		}, false},
+		{"bob cannot make an owned namespace in alice's name", func() error {
+			_, err := bob.CoreV1().Namespaces().Create(ctx, owned("app-forged", "alice"), metav1.CreateOptions{})
+			return err
+		}, false},
+		// Cluster-scoped objects are in no namespace, so the policy does not
+		// cover them, labelled or not: Helm's ownership check is what keeps
+		// one sandbox's from another's.
+		{"bob can create a ClusterRole labelled for alice's sandbox", func() error {
+			_, err := bob.RbacV1().ClusterRoles().Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "labelled", Labels: map[string]string{"k8scmdr.dev/sandbox": "a", "k8scmdr.dev/owner": "alice"}}}, metav1.CreateOptions{})
+			return err
+		}, true},
+		{"the reaper can delete an owned namespace", func() error {
+			return reaper.CoreV1().Namespaces().Delete(ctx, "app-x", metav1.DeleteOptions{})
 		}, true},
 		{"the reaper can delete in alice's", func() error {
 			return reaper.CoreV1().ConfigMaps("sbx-a").Delete(ctx, "x", metav1.DeleteOptions{})

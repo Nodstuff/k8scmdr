@@ -244,3 +244,35 @@ func TestImageRepository(t *testing.T) {
 		}
 	}
 }
+
+// A kustomize Project gets the same cluster-scoped allowlist and labels as
+// a chart: both run through one post-renderer chain.
+func TestKustomizeClusterScopedAllowed(t *testing.T) {
+	cats := []Catalogue{{Ref: "testdata/kustomize-catalogue", Dir: "testdata/kustomize-catalogue"}}
+	e, err := Find(cats, "kdemo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Project.Spec.Kustomize.Path = "overlays/clusterwide"
+	e.Project.Spec.ClusterScoped = []v1alpha1.ObjectSelector{{Kind: "ClusterRole"}}
+	s := &v1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "pr-1"}, Spec: v1alpha1.SandboxSpec{Project: "kdemo"}}
+	d, err := Placeholders(NewData(s.Name, "me", "dev", "dev.sbx.example.com"), &e, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Prepare(context.Background(), &Fetcher{CacheDir: t.TempDir()}, Input{Sandbox: s, Project: &e, Data: d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Render(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probs := Check(r, p.Namespace, nil)
+	if len(probs) != 1 || probs[0].Object.Kind != "ConfigMap" {
+		t.Errorf("want only the ConfigMap in another namespace refused, got %v", probs)
+	}
+	if !strings.Contains(r.Manifest, "k8scmdr.dev/sandbox: pr-1") {
+		t.Errorf("the allowed ClusterRole is not labelled with its sandbox:\n%s", r.Manifest)
+	}
+}

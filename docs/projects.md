@@ -45,6 +45,8 @@ spec:
       description: The web UI
       enable: [ui]                       # sets ui.enabled=true
   gateway: envoy                         # optional; otherwise the cluster's, else Portus
+  clusterScoped:                         # optional; see "Cluster-scoped objects"
+    - { kind: ClusterRole, name: "myapp-*" }
 ```
 
 `k8scmdr validate -f project.yaml` checks it against the schema, and
@@ -54,7 +56,8 @@ editors autocomplete it from `schemas/project.schema.json`.
 
 `render` builds the release exactly as `up` will (with placeholder tenants),
 renders it offline like `helm template`, and fails if anything cannot run in
-a sandbox namespace: cluster-scoped kinds, `crds/`, objects aimed at other
+a sandbox namespace: cluster-scoped kinds the Project does not allow (see
+below), `crds/`, objects aimed at other
 namespaces, `<x>.enabled` toggles the chart does not have, `drop` rules that
 match nothing and, with `-c`, kinds the cluster does not serve.
 
@@ -64,6 +67,67 @@ k8scmdr render --project myapp --core nats=own -o manifest   # the YAML
 k8scmdr render --project myapp --source ~/src/myapp          # your checkout, not the Project's ref
 k8scmdr render -f sandbox.yaml -c dev                        # a Sandbox file, checked against a cluster
 ```
+
+## Cluster-scoped objects
+
+By default a chart may not create cluster-scoped objects (ClusterRoles,
+webhooks, a ValidatingAdmissionPolicy and so on): two sandboxes would fight
+over them, and `render` and `up` refuse. A Project that needs some lists them
+in `spec.clusterScoped`. This is part of the reviewed recipe, so the
+catalogue decides what a sandbox may create cluster-wide.
+
+```yaml
+spec:
+  clusterScoped:
+    - kind: ClusterRole
+      name: "myapp-*"            # * and ? match; leave name out for every object of the kind
+    - kind: ClusterRoleBinding
+      name: "myapp-*"
+    - kind: ValidatingAdmissionPolicy
+      name: "myapp-*"
+    - kind: ValidatingAdmissionPolicyBinding
+      name: "myapp-*"
+```
+
+Only cluster-scoped objects need an entry. An object that matches no entry is
+still refused, and the message names `spec.clusterScoped`. `crds/` files and
+objects aimed at other namespaces are still refused.
+
+What k8scmdr does with the ones you allow:
+
+- Helm creates them with the rest of the release, so `helm uninstall`
+  removes them. `down` and the reaper uninstall the release first. If that
+  fails, they stop and keep the namespace, so nothing leaks; the reaper tries
+  again on its next sweep.
+- They are labelled `k8scmdr.dev/sandbox=<name>` and `k8scmdr.dev/owner=<owner>`,
+  the same labels the sandbox's namespace has. `status NAME` lists them.
+- The sandbox's record keeps the list, for `down` and `status`.
+
+### Name them for each sandbox
+
+A cluster-scoped name is shared by the whole cluster. Every sandbox of a
+Project installs the same release name (the Project's), so the release name
+does not tell sandboxes apart. The release's namespace, `sbx-<name>`, does.
+Put it in each cluster-scoped name:
+
+```yaml
+metadata:
+  name: myapp-{{ .Release.Namespace }}-signer
+```
+
+If two sandboxes use the same name, Helm refuses to take the object over, and
+k8scmdr says so before anything is installed:
+
+```
+installing myapp: ClusterRole "myapp-signer" already belongs to sandbox alice-myapp (namespace sbx-alice-myapp), so sandbox bob-myapp cannot install it.
+A cluster-scoped object is shared by the whole cluster: the chart must name it for each sandbox, for example with {{ .Release.Namespace }} (the release name is the Project's, the same in every sandbox). Nothing was installed
+```
+
+A Project with a fixed name can have one sandbox at a time.
+
+The ownership policy does not cover cluster-scoped objects, labelled or not:
+Kubernetes does not tie them to a namespace. Helm's ownership check is what
+keeps one sandbox's from another's.
 
 ## Values
 

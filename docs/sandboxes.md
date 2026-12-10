@@ -4,10 +4,10 @@
 k8scmdr up --project myapp --source ~/src/myapp --addon ui   # or: k8scmdr up -f sandbox.yaml
 k8scmdr deploy NAME            # rebuild and redeploy as last brought up (--only IMG, --no-build)
 k8scmdr ls                     # sandboxes on every cluster: readiness, expiry, the first problem
-k8scmdr status NAME            # workloads, pods, URLs, recent warnings
+k8scmdr status NAME            # workloads, pods, URLs, recent warnings, what it owns elsewhere
 k8scmdr logs NAME [POD] -f     # every pod and container, or those starting with POD
 k8scmdr extend NAME --for 72h  # keep it longer than its lifetime
-k8scmdr down NAME              # routes, release, images, tenant, namespace and volumes
+k8scmdr down NAME              # routes, release, images, owned namespaces, tenant, namespace and volumes
 k8scmdr                        # the TUI
 ```
 
@@ -45,6 +45,58 @@ in the Secret `k8scmdr-sandbox` in the namespace, so running `up` or
 Only the sandbox's owner or a cluster admin can deploy, extend or delete it;
 see [sharing.md](sharing.md#owners-and-admins).
 
+## Namespaces a sandbox owns
+
+Some apps create namespaces at run time, such as one per tenant or per
+agent. Any namespace labelled `k8scmdr.dev/sandbox=<name>` belongs to
+sandbox `<name>`. `status NAME` lists them, and `down` and the reaper delete
+them with the sandbox. They go after the release is uninstalled (so the app
+that makes them has stopped) and before the sandbox's own namespace.
+
+### Labelling them
+
+The app must label each namespace it creates. The sandbox's namespace
+carries both labels, so the app reads them from there and copies them:
+
+1. Read the labels from its own namespace, through the API
+   (`GET /api/v1/namespaces/$POD_NAMESPACE`) or from environment variables
+   the chart sets.
+2. Create each new namespace with `k8scmdr.dev/sandbox` and
+   `k8scmdr.dev/owner` copied across.
+
+```yaml
+metadata:
+  name: app-tenant1
+  labels:
+    k8scmdr.dev/sandbox: alice-myapp     # copied from sbx-alice-myapp
+    k8scmdr.dev/owner: alice             # copied from sbx-alice-myapp
+```
+
+The app's service account needs `get` on its own namespace and `create` on
+namespaces. It is a `system:` user, so the ownership policy lets it create
+namespaces carrying `k8scmdr.dev/owner`. Once they exist they are protected
+like the sandbox's own: only the owner or an admin can change them or what is
+in them. A person cannot create one in someone else's name.
+
+### What `down` will not delete
+
+`down` deletes a labelled namespace only if all of these are true. Otherwise
+it leaves the namespace and says why, and `status` shows the same list.
+
+- Its `k8scmdr.dev/owner` label is missing or equals the sandbox's owner.
+- It is not `default`, `kube-*`, `k8scmdr-system`, `k8scmdr-core`, a platform
+  add-on's namespace (`cert-manager`, `envoy-gateway-system`,
+  `portus-system`), or any `sbx-*` namespace.
+- It was not created before the sandbox. Labelling an old namespace does
+  not hand it to a sandbox.
+- The sandbox still exists. A namespace labelled for a sandbox that is gone
+  is never deleted. The reaper logs it, once, and `down NAME` reports it.
+
+Each delete also checks the namespace's UID, so one replaced since it was
+listed is left alone. A label is not proof of who made a namespace: someone
+who can edit namespaces can label one that has no owner label, if it is newer
+than the sandbox. Apps should always copy the owner label.
+
 ## Lifetimes and the reaper
 
 Every sandbox expires. `up` and `deploy` stamp the namespace with
@@ -55,8 +107,10 @@ and `k8scmdr extend NAME --for 72h` moves it, as does `e` in the TUI.
 
 The reaper is one pod in `k8scmdr-system`. Every 30 seconds it deletes each
 sandbox whose time has passed, the same way `down` does: its HTTPRoutes, its
-release (with hooks), its images in the registry, its tenant, then its
-namespace and volumes.
+release (with hooks, which also removes the cluster-scoped objects it made),
+its images in the registry, the namespaces it owns, its tenant, then its
+namespace and volumes. A namespace that only carries a sandbox's label never
+expires the sandbox; only `sbx-<name>` does.
 
 The reaper is a small linux/arm64 binary (`cmd/k8scmdr-reaper`) carried
 inside k8scmdr. `cluster up` pushes it as a one-layer image to the cluster's

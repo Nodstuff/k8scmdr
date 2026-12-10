@@ -162,6 +162,10 @@ type Plan struct {
 	// Images are the built images a kustomize Project's workloads are
 	// pointed at. A Helm chart is pointed at them through Values instead.
 	Images []ImageRewrite
+	// ClusterScoped lists the cluster-scoped objects the chart may create.
+	ClusterScoped []v1alpha1.ObjectSelector
+	// Labels go on those objects: the sandbox and its owner.
+	Labels map[string]string
 }
 
 // Input is a Sandbox and, unless it points straight at a chart, its Project.
@@ -197,6 +201,7 @@ func Prepare(ctx context.Context, f *Fetcher, in Input) (*Plan, error) {
 		}
 		base = in.Project.Dir
 		p.Release = proj.Name
+		p.ClusterScoped = proj.Spec.ClusterScoped
 		if proj.Spec.Kustomize != nil {
 			k := *proj.Spec.Kustomize
 			if s.Spec.Source != nil {
@@ -261,6 +266,7 @@ func Prepare(ctx context.Context, f *Fetcher, in Input) (*Plan, error) {
 		return nil, err
 	}
 
+	p.Labels = SandboxLabels(s.Name, in.Data.Sandbox.Owner)
 	p.Values = map[string]any{}
 	for _, l := range p.Layers {
 		p.Values = merge(p.Values, l.Values)

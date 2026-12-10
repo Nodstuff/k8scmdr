@@ -143,6 +143,15 @@ type ProjectSpec struct {
 	// Addons is the add-on catalogue, by name.
 	// +optional
 	Addons map[string]Addon `json:"addons,omitempty"`
+
+	// ClusterScoped is the cluster-scoped objects the chart may create, such
+	// as a ClusterRole. A sandbox refuses any others. Helm tracks them in the
+	// release, so uninstall removes them; the chart must name each one per
+	// sandbox (for example with {{ .Release.Namespace }}), or a second
+	// sandbox of the Project cannot install. A name may use * and ? to match
+	// such per-sandbox names, as in agentkit-*.
+	// +optional
+	ClusterScoped []ObjectSelector `json:"clusterScoped,omitempty"`
 }
 
 // Project is a saved recipe for deploying one app as sandboxes.
