@@ -54,7 +54,7 @@ func (in *Installer) apply(ctx context.Context, c Component) error {
 	if err != nil {
 		return err
 	}
-	return in.release(ctx, cfg, Release{Name: c.Release, Namespace: ns, Chart: ch, Values: values(c)})
+	return in.release(ctx, cfg, Release{Name: c.Release, Namespace: ns, Chart: ch, Values: values(c), OwnedOnly: c.OwnedOnly})
 }
 
 // Release is one chart to install or upgrade, already loaded.
@@ -72,6 +72,46 @@ type Release struct {
 	// a post-install hook (migrations, say) never become ready under
 	// --wait, which runs post-install hooks only once they are.
 	HooksOnly bool
+	// OwnedOnly refuses to upgrade a release k8scmdr did not install.
+	OwnedOnly bool
+}
+
+// ManagedLabel marks the Helm releases k8scmdr installed, in the release's
+// metadata (the labels on its storage Secret).
+const ManagedLabel = "k8scmdr.dev/managed"
+
+var managedLabels = map[string]string{ManagedLabel: "true"}
+
+// ErrNotManaged is an upgrade refused because the release exists but
+// k8scmdr did not install it.
+var ErrNotManaged = errors.New("release not installed by k8scmdr")
+
+// managed is whether rel carries ManagedLabel.
+func managed(rel ri.Releaser) bool {
+	r, ok := rel.(*release.Release)
+	return ok && r.Labels[ManagedLabel] == "true"
+}
+
+// Managed says whether the release name exists in ns and whether k8scmdr
+// installed it.
+func (in *Installer) Managed(name, ns string) (exists, ours bool, err error) {
+	flags := genericclioptions.NewConfigFlags(true)
+	flags.KubeConfig = &in.Kubeconfig
+	flags.Namespace = &ns
+	cfg := action.NewConfiguration(action.ConfigurationSetLogger(slog.DiscardHandler))
+	if err := cfg.Init(flags, ns, "secret"); err != nil {
+		return false, false, err
+	}
+	hist := action.NewHistory(cfg)
+	hist.Max = 1
+	rels, err := hist.Run(name)
+	if errors.Is(err, driver.ErrReleaseNotFound) {
+		return false, false, nil
+	}
+	if err != nil || len(rels) == 0 {
+		return false, false, err
+	}
+	return true, managed(rels[len(rels)-1]), nil
 }
 
 // ApplyRelease is `helm upgrade --install --wait` for a chart already in
@@ -126,6 +166,9 @@ func (in *Installer) release(ctx context.Context, cfg *action.Configuration, r R
 	hist := action.NewHistory(cfg)
 	hist.Max = 1
 	rels, err := hist.Run(r.Name)
+	if err == nil && r.OwnedOnly && len(rels) > 0 && !managed(rels[len(rels)-1]) {
+		return fmt.Errorf("%w: %s in namespace %s was installed some other way; uninstall it, or leave it and turn off the k8scmdr setting that installs it", ErrNotManaged, r.Name, ns)
+	}
 	if err == nil {
 		if err := in.unstick(cfg, r.Name, rels, timeout); err != nil {
 			return err
@@ -140,6 +183,7 @@ func (in *Installer) release(ctx context.Context, cfg *action.Configuration, r R
 		i.WaitStrategy = wait
 		i.Timeout = timeout
 		i.PostRenderer = r.PostRenderer
+		i.Labels = managedLabels
 		_, err = i.RunWithContext(ctx, ch, vals)
 		return err
 	case err != nil:
@@ -151,6 +195,7 @@ func (in *Installer) release(ctx context.Context, cfg *action.Configuration, r R
 		u.Timeout = timeout
 		u.MaxHistory = 5
 		u.PostRenderer = r.PostRenderer
+		u.Labels = managedLabels
 		_, err = u.RunWithContext(ctx, r.Name, ch, vals)
 		return err
 	}

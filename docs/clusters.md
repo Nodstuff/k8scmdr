@@ -158,6 +158,13 @@ Run `cluster up` after you change it. Each chart is pinned in
 version. The operators are installed after cert-manager and before the
 gateway.
 
+k8scmdr only manages an operator it installed: it labels its Helm releases
+`k8scmdr.dev/managed=true`. If the cluster already runs one under the same
+release name and namespace (`cnpg` in `cnpg-system`, `external-secrets` in
+`external-secrets`), installed some other way, `cluster up` with that operator
+on stops rather than take it over; uninstall it first, or leave the setting
+off. With the setting off, k8scmdr leaves it, and its objects, alone.
+
 A project that renders one of these kinds on a cluster without its operator
 is refused before anything is installed. The message names the field to set:
 

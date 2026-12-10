@@ -141,6 +141,7 @@ func (o OperatorsOptions) components() []Component {
 		out = append(out, Component{
 			Release:   cnpgOperator.Release,
 			Namespace: cnpgOperator.Namespace,
+			OwnedOnly: true,
 			Chart:     "cloudnative-pg",
 			RepoURL:   "https://cloudnative-pg.github.io/charts",
 			Version:   g.Version,
@@ -150,6 +151,7 @@ func (o OperatorsOptions) components() []Component {
 		out = append(out, Component{
 			Release:   esoOperator.Release,
 			Namespace: esoOperator.Namespace,
+			OwnedOnly: true,
 			Chart:     "external-secrets",
 			RepoURL:   "https://charts.external-secrets.io",
 			Version:   e.Version,
@@ -334,7 +336,7 @@ func (f ForClusters) CheckOperators(ctx context.Context, prev, next *v1alpha1.Cl
 }
 
 // removeOperators uninstalls the operators c's spec no longer lists, if
-// the cluster runs them. It runs after the platform chart no longer renders
+// k8scmdr installed them. It runs after the platform chart no longer renders
 // the stores, so external-secrets' CRDs go with nothing left to finalize.
 func (f ForClusters) removeOperators(ctx context.Context, kubeconfig string, want OperatorsOptions) error {
 	on := want.enabled()
@@ -350,11 +352,14 @@ func (f ForClusters) removeOperators(ctx context.Context, kubeconfig string, wan
 	}
 	in := f.Installer(kubeconfig)
 	for _, op := range gone {
-		// Not installed: no namespace.
-		if _, err := k.CoreV1().Namespaces().Get(ctx, op.Namespace, metav1.GetOptions{}); apierrors.IsNotFound(err) {
+		// Only what k8scmdr installed: the same chart under the same name,
+		// installed by hand, is someone else's, and so are its objects.
+		exists, ours, err := in.Managed(op.Release, op.Namespace)
+		if err != nil {
+			return fmt.Errorf("%s: %w", op.Release, err)
+		}
+		if !exists || !ours {
 			continue
-		} else if err != nil {
-			return err
 		}
 		if err := c.refuseIfInUse(ctx, []operator{op}); err != nil {
 			return err

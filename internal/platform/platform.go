@@ -100,6 +100,11 @@ type Component struct {
 	// Files is an embedded chart, with Chart.yaml at its root.
 	Files  fs.FS
 	Values map[string]any
+	// OwnedOnly refuses to upgrade a release of the same name that k8scmdr
+	// did not install, rather than take it over: an operator someone
+	// installed by hand, whose objects k8scmdr would otherwise come to own
+	// and, on removal, delete.
+	OwnedOnly bool
 }
 
 // Components lists the releases in install order: CRDs before the objects
