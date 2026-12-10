@@ -553,7 +553,7 @@ func hostnamesFree(ctx context.Context, dc dynamic.Interface, ns string, r *proj
 	}
 	if len(clashes) > 0 {
 		slices.Sort(clashes)
-		return fmt.Errorf("hostnames already taken on this cluster: %s\n(nothing was installed; pick another sandbox name with --name)", strings.Join(clashes, ", "))
+		return fmt.Errorf("hostnames already taken on this cluster: %s\n(nothing was installed. If the hostname comes from the sandbox's name, pick another with --name; if the chart or manifests set it, change it there)", strings.Join(clashes, ", "))
 	}
 	return nil
 }
