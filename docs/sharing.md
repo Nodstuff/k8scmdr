@@ -1,0 +1,88 @@
+# VPN and sharing
+
+## The VPN
+
+With `vpn: {}` in a Cluster's spec, the platform runs a WireGuard server
+behind an internet-facing load balancer on one UDP port (51820), plus a DNS
+server on the tunnel that answers every `*.<cluster>.<zone>` name with the
+gateway. WireGuard ignores packets not signed by a known peer, so the open
+port shows nothing to a scanner; `vpn.sourceRanges` narrows it further.
+
+```sh
+k8scmdr vpn join dev       # one command: peer, DNS, WireGuard app, connected
+k8scmdr vpn check dev      # what is wrong, step by step
+k8scmdr vpn ls dev
+k8scmdr vpn remove dev NAME
+```
+
+`join` adds this machine as a peer and writes its config to
+`~/.config/k8scmdr/wireguard/k8scmdr-<cluster>.conf`. The private key stays
+there; the cluster keeps public keys only. It writes
+`/etc/resolver/<cluster>.<zone>` so only the cluster's names go to the
+tunnel's DNS (sudo asks once), opens the config in the WireGuard app (or its
+App Store page), starts the tunnel and waits until the cluster's API answers
+through it. Running it again is safe: same key, same address, nothing redone.
+
+Only the tunnel's DNS server and the cluster's service network go through
+the tunnel; the rest of your traffic is untouched. The registry is a route on
+the gateway too, so on the VPN you push `registry.<cluster>.<zone>/<repo>:<tag>`
+and pods pull exactly that name.
+
+### The closed API endpoint
+
+Once `join` has a working tunnel, it closes the API's public endpoint
+(`--keep-public-api` leaves it open). From then on every machine reaches
+the API through the tunnel. If the tunnel is down, k8scmdr says so instead
+of timing out. Newcomers need a VPN config from someone already connected;
+see below.
+
+## Owners and admins
+
+Several people, and CI, can use one cluster. Each sandbox belongs to whoever
+first deployed it. Only its owner or a cluster admin may deploy, extend or
+delete it. Everyone else sees only their own sandboxes in `ls` and the TUI;
+admins see all of them. Shared things (the core, the registry, the gateway)
+stay visible to everyone.
+
+```yaml
+spec:
+  owner: alice            # always an admin
+  admins: [bob]           # may change every sandbox
+  access:
+    roles:                # IAM roles besides the creator's, such as CI's
+      - arn:aws:iam::123456789012:role/github-ci
+```
+
+A person is known by their AWS session name without any `@domain`. For AWS
+SSO that is the part of your email before the `@`.
+
+The cluster enforces this itself, with a ValidatingAdmissionPolicy on every
+namespace labelled `k8scmdr.dev/owner`, so `kubectl` and `helm` by hand get
+the same answer as k8scmdr. Service accounts, such as the reaper's, are not
+limited.
+
+This keeps people out of each other's sandboxes; it is not a security
+boundary. Everyone with access is cluster-admin in Kubernetes terms and can,
+for example, read the shared services' credentials.
+
+## Inviting people and CI
+
+Whoever uses the IAM role that created the cluster already has API access;
+other roles go in `spec.access.roles`. Because the public endpoint is
+closed, a newcomer also needs a VPN config, which an admin makes:
+
+```sh
+k8scmdr vpn invite dev alice                  # writes alice.conf
+k8scmdr vpn invite dev ci --dns -o ci.conf    # for a CI runner
+```
+
+The config holds a private key, so hand it over as a secret.
+`k8scmdr vpn remove dev alice` revokes it.
+
+- **A person** imports `alice.conf` in the WireGuard app, then runs
+  `k8scmdr cluster kubeconfig dev`, which writes their kubeconfig from the
+  state bucket.
+- **A CI job** stores the config as a secret and runs
+  `sudo wg-quick up ./ci.conf`. `--dns` sends all of the runner's lookups
+  through the tunnel, which answers the cluster's names and forwards the
+  rest. See the workflow in the [README](../README.md#in-ci).

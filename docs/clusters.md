@@ -1,0 +1,157 @@
+# Clusters
+
+## State
+
+k8scmdr keeps every cluster's record and its Terraform state in one S3
+bucket, under `clusters/<name>/`. Listing that prefix is the inventory, so
+`k8scmdr cluster ls` shows the same clusters from any machine. Configure the
+bucket once in `~/.config/k8scmdr/config.yaml`, or with
+`K8SCMDR_STATE_BUCKET` and `K8SCMDR_STATE_REGION` (and optionally
+`K8SCMDR_AWS_PROFILE`):
+
+```yaml
+state:
+  bucket: my-k8scmdr-state
+  region: eu-west-2
+awsProfile: my-sso-profile   # optional; otherwise the usual AWS credential chain
+
+# Optional: tags for every AWS resource k8scmdr creates. ${owner} and
+# ${cluster} are expanded. A Cluster's spec.aws.tags add to or override them.
+tags:
+  team: eng
+  owner: ${owner}
+requiredTags: [team, owner]   # refuse to create anything without these
+
+acme:
+  email: you@example.com      # optional, for Let's Encrypt
+  staging: true               # optional: untrusted certificates, no rate limits
+```
+
+## Creating and destroying
+
+```sh
+k8scmdr cluster up -f cluster.yaml     # about 15 minutes; asks first (-y skips)
+k8scmdr cluster ls
+k8scmdr cluster kubeconfig dev         # prints the kubeconfig's path, writing it if this machine has none
+k8scmdr cluster down dev               # asks first (-y skips)
+```
+
+`cluster up` also applies changes: edit the file and run it again. The
+Terraform module ships inside the binary (`internal/infra/tf/eks`): a VPC
+across two availability zones with one NAT gateway, and an EKS cluster with
+AL2023 arm64 managed node groups. `cluster up` needs `terraform` (1.10 or
+later) or `tofu` on your PATH.
+
+A cluster keeps out of the way of whatever else lives in the account:
+
+- AWS names are `k8scmdr-<name>`. Every resource, node instances and
+  volumes included, carries `k8scmdr.dev/{managed,cluster,owner}` plus the
+  resolved tags.
+- `spec.aws.accountId` is required. k8scmdr and Terraform
+  (`allowed_account_ids`) refuse to run against any other account.
+- Before recording anything, `cluster up` dry-runs launching a tagged node,
+  so a tagging policy or a missing permission fails in seconds, not halfway
+  through.
+- k8scmdr always creates its own VPC; it never adopts an existing one.
+
+The kubeconfig holds no credential: it gets tokens from `aws eks get-token`.
+
+### The API endpoint
+
+The API's public endpoint is open only while it has to be, and only to the
+address of whoever ran `cluster up`. Once a machine has joined the cluster's
+VPN, the API is reached through the tunnel and the public endpoint closes
+(see [sharing.md](sharing.md)). `cluster up` opens it while it runs and closes
+it again at the end if the tunnel works.
+
+### Teardown
+
+`cluster down` takes things apart in the order that leaves nothing behind:
+
+1. Every sandbox and other non-system namespace.
+2. The platform's workloads, except the VPN, which still carries the API.
+3. Every volume, waiting until the EBS volumes are gone.
+4. The platform's namespace, VPN included.
+5. A wait until the cluster's load balancers have left AWS, so Terraform
+   can delete the VPC.
+6. `terraform destroy`.
+
+`cluster down` refuses while sandboxes remain. If the public endpoint is
+closed, it also needs the tunnel up: it refuses to start without it, rather
+than skip the teardown and leave volumes and load balancers behind. `--force`
+overrides both.
+
+## The platform
+
+After Terraform, `cluster up` installs a fixed platform layer with the Helm
+SDK (no `helm` binary needed). Every chart is pinned in `internal/platform`.
+`k8scmdr cluster bootstrap NAME` runs only this step again.
+
+| Release | What it does |
+|---|---|
+| cert-manager | Issues `*.<cluster>.<zone>` from Let's Encrypt (DNS-01) once `dns.zone` exists as a public Route53 zone in the account. Until then sandboxes get HTTP only. |
+| zot | The in-cluster registry. Every node's containerd serves `registry.<cluster>.<zone>/…` from it, so pods use the same image name you pushed. |
+| the reaper | Deletes sandboxes whose lifetime has passed; see [sandboxes.md](sandboxes.md). |
+| the VPN | With `vpn: {}`: WireGuard and DNS; see [sharing.md](sharing.md). |
+| the gateway | None at first; see below. |
+| the core | With `spec.core`: shared Postgres, NATS and Dex; see [projects.md](projects.md). |
+
+The platform also adds a block to the cluster's CoreDNS that answers every
+`*.<cluster>.<zone>` name with the gateway, so pods reach a sandbox, Dex or
+the registry by the same HTTPS name as a laptop on the VPN.
+
+## Gateway
+
+A cluster runs at most one Gateway API implementation, and starts with none:
+
+1. `cluster up` makes a clean cluster.
+2. Optionally, pick one now: `k8scmdr cluster gateway NAME portus|envoy`, or
+   `spec.gateway.implementation`. `k8scmdr cluster gateway NAME` shows which
+   one a cluster has.
+3. Otherwise the first sandbox installs one: the one its Project names
+   (`gateway: envoy`), else the one picked with `up --gateway` or in the
+   TUI's form, else Portus. It is installed before anything is built.
+
+After that, a sandbox whose Project names the other implementation is
+refused. There is no second gateway, and no switching on a running cluster.
+
+```yaml
+spec:
+  gateway:
+    implementation: portus          # optional: install it with `cluster up`
+    portus: { version: 0.5.0 }      # chart versions, for whichever it gets
+    envoy: { version: 1.10.0 }
+    api: { version: v1.7.0, channel: experimental }
+```
+
+- **Portus:** k8scmdr server-side applies the Gateway API CRDs first
+  (pinned: v1.7.0 experimental, which Portus 0.5.0 is tested against).
+- **Envoy:** its chart's own CRDs, unless `api` is set.
+- `core.auth` serves Dex through the gateway, so a cluster listing it needs
+  `gateway.implementation`.
+- Sandbox names resolve to a Service named `k8scmdr-gateway`, from the VPN,
+  pods and `connect` alike: Envoy's own (EnvoyProxy fixes its name), or for
+  Portus one the platform chart creates over its dataplane pods, since
+  Portus names its Service after the Gateway's UID.
+
+Nothing is exposed outside the cluster: a LoadBalancer Service would be a
+public load balancer.
+
+## Without the VPN
+
+`cluster connect` reaches a cluster's sandboxes and registry through
+port-forwards, until Ctrl-C. It needs the API, so it works while the public
+endpoint is open or through the tunnel.
+
+```sh
+k8scmdr cluster connect dev
+#   Sandboxes  http://<name>.dev.localhost:8080  →  <name>.dev.<zone>
+#   Registry   push localhost:5055/<repo>:<tag>
+#              pods pull registry.dev.<zone>/<repo>:<tag>
+```
+
+Browsers and curl send `*.localhost` to 127.0.0.1, so no DNS or
+`/etc/hosts` entry is needed. `connect` rewrites the Host header to the real
+name, so HTTPRoutes only use `<name>.<cluster>.<zone>`. Forwards reopen when
+a gateway or registry pod is replaced. It is plain HTTP, on port 5055
+because macOS's AirPlay receiver holds 5000.

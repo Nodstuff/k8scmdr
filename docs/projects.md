@@ -1,0 +1,121 @@
+# Projects
+
+A **Project** is a saved recipe for one app: its chart, the values that make
+it a good sandbox, the images to build, how it uses the shared services, and
+its optional add-ons. Projects live in **catalogues**, not in k8scmdr. A
+catalogue is any directory or git repo laid out as
+`projects/<name>/project.yaml`. List yours in `~/.config/k8scmdr/config.yaml`,
+or pass `--catalogue` (repeatable):
+
+```yaml
+catalogues:
+  - ~/src/k8scmdr-catalogue                        # a local directory
+  - https://github.com/org/k8scmdr-catalogue#main  # or a git repo at a ref
+```
+
+```sh
+k8scmdr project ls
+```
+
+## Writing a Project
+
+[`examples/project.yaml`](../examples/project.yaml) is a complete one. The
+parts:
+
+```yaml
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Project
+metadata:
+  name: myapp
+spec:
+  chart:
+    source:
+      git: { url: https://github.com/org/myapp, ref: main }   # or oci:, or a local path:
+    path: deploy/chart
+    valuesFiles: [values-dev.yaml]       # from the chart's source
+  valuesFiles: [sandbox.yaml]            # from this Project's catalogue directory
+  images:                                # built from --source, pushed to the cluster
+    - name: myapp
+      repositoryKey: image.repository    # where the chart takes the image
+      tagKey: image.tag
+  always:
+    values: { replicas: 1 }
+  addons:
+    ui:
+      description: The web UI
+      enable: [ui]                       # sets ui.enabled=true
+  gateway: envoy                         # optional; otherwise the cluster's, else Portus
+```
+
+`k8scmdr validate -f project.yaml` checks it against the schema, and
+editors autocomplete it from `schemas/project.schema.json`.
+
+## Checking a Project
+
+`render` builds the release exactly as `up` will (with placeholder tenants),
+renders it offline like `helm template`, and fails if anything cannot run in
+a sandbox namespace: cluster-scoped kinds, `crds/`, objects aimed at other
+namespaces, `<x>.enabled` toggles the chart does not have, `drop` rules that
+match nothing and, with `-c`, kinds the cluster does not serve.
+
+```sh
+k8scmdr render --project myapp --all-addons                  # summary and check
+k8scmdr render --project myapp --core nats=own -o manifest   # the YAML
+k8scmdr render --project myapp --source ~/src/myapp          # your checkout, not the Project's ref
+k8scmdr render -f sandbox.yaml -c dev                        # a Sandbox file, checked against a cluster
+```
+
+## Values
+
+Values are layered in this order, later winning: the chart's
+`chart.valuesFiles`, the Project's `valuesFiles`, `always`, each shared
+service's wiring for its mode, each add-on (with its `requires`), then the
+built images. Strings in a Project are Go templates:
+
+| Template | Gives |
+|---|---|
+| `{{ .Host "app" }}` | `<sandbox>-app.<cluster>.<zone>`; `{{ .Host "" }}` is `<sandbox>.<cluster>.<zone>` |
+| `{{ .Tenant.<service>.<key> }}` | a tenant's connection detail, such as `.Tenant.nats.url`; `secret` names the Secret holding them all |
+| `{{ .Gateway.Name }}`, `.Namespace`, `.Section` | the shared Gateway listener to attach HTTPRoutes to |
+| `{{ random "name" }}` | a random value that stays the same for the sandbox's life |
+| `{{ .Registry }}`, `{{ .Sandbox.Name }}`, `{{ .Cluster.Domain }}` | what they say |
+
+Two escape hatches, for charts that cannot be configured into shape:
+`secrets` (Secrets with fixed names the chart expects, created before
+install) and `drop` (rendered objects to remove). Prefer values.
+
+## Shared services and tenants
+
+`spec.core` on a Cluster lists shared services it runs once, in
+`k8scmdr-core`. Each sandbox whose Project uses them gets a tenant rather
+than its own copy:
+
+```yaml
+spec:
+  core:
+    postgres: { storage: 20Gi }   # pgvector image; tenant = database + role
+    nats: { storage: 10Gi }       # JetStream; tenant = account with a quota
+    auth: { provider: dex }       # tenant = OIDC client; needs gateway.implementation
+```
+
+A Project maps each service it uses to its wiring: the values that point
+the chart at its tenant, per mode. A sandbox picks each service's mode with
+`--core` (`tenant` by default, or `own` to deploy the chart's own copy):
+
+```sh
+k8scmdr up --project myapp --core nats=own
+```
+
+Each service's options come from the Project: postgres `extensions`; nats
+`maxMem`, `maxFile`; dex `public`, `redirectURIs`. Unknown options are
+errors. Tenants can be managed by hand too:
+
+```sh
+k8scmdr tenant create t1 -c dev --pg-extension vector   # prints in-cluster URLs and credentials
+k8scmdr tenant ls -c dev
+k8scmdr tenant delete t1 -c dev                         # drops the database, streams, account and client
+```
+
+A tenant's details live in the Secret `tenant-<name>` in `k8scmdr-core`;
+creating it again keeps its passwords. Dex's admin login is in
+`core-dex-admin`. Tenants cannot connect to each other's databases.

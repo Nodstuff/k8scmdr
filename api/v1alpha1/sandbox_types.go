@@ -111,7 +111,8 @@ type SandboxSpec struct {
 	// +optional
 	Source *ChartSource `json:"source,omitempty"`
 
-	// Owner of the sandbox. Defaults to your tailnet identity.
+	// Owner of the sandbox: whoever first deploys it, as the cluster knows
+	// them. k8scmdr sets it; a value here is ignored.
 	// +optional
 	Owner string `json:"owner,omitempty"`
 

@@ -202,7 +202,9 @@ spec:
                   service names, such as postgres or nats.
                 type: object
               owner:
-                description: Owner of the sandbox. Defaults to your tailnet identity.
+                description: |-
+                  Owner of the sandbox: whoever first deploys it, as the cluster knows
+                  them. k8scmdr sets it; a value here is ignored.
                 type: string
               project:
                 description: |-

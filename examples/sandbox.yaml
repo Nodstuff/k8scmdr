@@ -9,7 +9,7 @@ spec:
       path: ~/src/podinfo
     path: charts/podinfo
   target:
-    cluster: dev-usw2
+    cluster: dev-euw2
   ttl: 72h
   core:
     postgres: { mode: tenant, data: seed }

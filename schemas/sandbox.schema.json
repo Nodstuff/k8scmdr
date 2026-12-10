@@ -231,7 +231,7 @@
           "type": "object"
         },
         "owner": {
-          "description": "Owner of the sandbox. Defaults to your tailnet identity.",
+          "description": "Owner of the sandbox: whoever first deploys it, as the cluster knows\nthem. k8scmdr sets it; a value here is ignored.",
           "type": "string"
         },
         "project": {
