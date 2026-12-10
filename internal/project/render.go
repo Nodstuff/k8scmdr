@@ -54,6 +54,9 @@ type Rendered struct {
 	// CRDs are files in the chart's crds/ directories, which Helm installs
 	// before anything else.
 	CRDs []string
+	// Allow is the Project's list of cluster-scoped objects the chart may
+	// create; Check accepts rendered ones that match.
+	Allow []v1alpha1.ObjectSelector
 }
 
 // Render templates the plan offline, as `helm template` does: no cluster is
@@ -66,9 +69,7 @@ func Render(ctx context.Context, p *Plan) (*Rendered, error) {
 	i.Replace = true
 	i.IncludeCRDs = false
 	drop := &dropper{rules: p.Drop}
-	if len(p.Drop) > 0 {
-		i.PostRenderer = drop
-	}
+	i.PostRenderer = p.postRenderer(drop)
 	ri, err := i.RunWithContext(ctx, p.Chart.Chart, p.Values)
 	if err != nil {
 		return nil, fmt.Errorf("rendering %s: %w", p.Release, err)
@@ -77,7 +78,7 @@ func Render(ctx context.Context, p *Plan) (*Rendered, error) {
 	if !ok {
 		return nil, fmt.Errorf("unexpected release type %T", ri)
 	}
-	out := &Rendered{}
+	out := &Rendered{Allow: p.ClusterScoped}
 	var b strings.Builder
 	b.WriteString(strings.TrimSpace(rel.Manifest))
 	b.WriteString("\n")
@@ -214,11 +215,8 @@ func (d *dropper) Run(in *bytes.Buffer) (*bytes.Buffer, error) {
 	return bytes.NewBufferString(out), nil
 }
 
-// PostRenderer applies the plan's drop rules at install time, or is nil
-// when there are none.
+// PostRenderer applies the plan's drop rules and cluster-scoped labels at
+// install time, or is nil when there are none.
 func (p *Plan) PostRenderer() postrenderer.PostRenderer {
-	if len(p.Drop) == 0 {
-		return nil
-	}
-	return &dropper{rules: p.Drop}
+	return p.postRenderer(&dropper{rules: p.Drop})
 }

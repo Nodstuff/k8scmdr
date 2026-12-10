@@ -236,7 +236,11 @@ func runRender(ctx context.Context, stdout, stderr io.Writer, o renderOpts) erro
 		return errors.New("render check failed")
 	}
 	if o.output == "summary" {
-		fmt.Fprintln(stdout, "✓ runs in a namespace: no cluster-scoped kinds, CRDs or other namespaces")
+		if len(r.ClusterObjects(scope)) > 0 {
+			fmt.Fprintln(stdout, "✓ runs in a namespace, plus the cluster-scoped objects the Project allows; no CRDs or other namespaces")
+		} else {
+			fmt.Fprintln(stdout, "✓ runs in a namespace: no cluster-scoped kinds, CRDs or other namespaces")
+		}
 	}
 	return nil
 }
@@ -371,6 +375,13 @@ func printPlan(w io.Writer, p *project.Plan, r *project.Rendered, in project.Inp
 	}
 	if len(p.Secrets) > 0 {
 		fmt.Fprintf(t, "secrets\t%s\n", strings.Join(slices.Sorted(maps.Keys(p.Secrets)), ", "))
+	}
+	if objs := r.ClusterObjects(nil); len(objs) > 0 {
+		var c []string
+		for _, o := range objs {
+			c = append(c, o.Kind+"/"+o.Name)
+		}
+		fmt.Fprintf(t, "cluster-scoped\t%s (allowed by the Project; labelled for the sandbox, removed with it)\n", strings.Join(c, ", "))
 	}
 	t.Flush()
 }

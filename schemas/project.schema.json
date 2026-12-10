@@ -249,6 +249,28 @@
           ],
           "type": "object"
         },
+        "clusterScoped": {
+          "description": "ClusterScoped is the cluster-scoped objects the chart may create, such\nas a ClusterRole. A sandbox refuses any others. Helm tracks them in the\nrelease, so uninstall removes them; the chart must name each one per\nsandbox (for example with {{ .Release.Namespace }}), or a second\nsandbox of the Project cannot install. A name may use * and ? to match\nsuch per-sandbox names, as in agentkit-*.",
+          "items": {
+            "additionalProperties": false,
+            "description": "ObjectSelector picks rendered objects by kind and, optionally, name.",
+            "properties": {
+              "kind": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "description": "Name of the object. Empty matches every object of the kind.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "core": {
           "additionalProperties": {
             "additionalProperties": false,
