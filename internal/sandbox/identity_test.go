@@ -28,10 +28,41 @@ func TestShortName(t *testing.T) {
 	}
 }
 
+// eksUser is how EKS presents an IAM identity: an SSO session name's @ is
+// a - in the username, and the raw session name is in extra.
+func eksUser(username string) authv1.UserInfo {
+	if !strings.HasPrefix(username, "arn:") {
+		return authv1.UserInfo{Username: username}
+	}
+	session := username[strings.LastIndex(username, "/")+1:]
+	return authv1.UserInfo{
+		Username: strings.ReplaceAll(username, "@", "-"),
+		Extra:    map[string]authv1.ExtraValue{"sessionName": {session}},
+	}
+}
+
+func TestNameOf(t *testing.T) {
+	sso := "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/"
+	for _, c := range []struct {
+		u    authv1.UserInfo
+		want string
+	}{
+		{eksUser(sso + "tmeaney@example.com"), "tmeaney"},
+		{eksUser("arn:aws:sts::1:assumed-role/github-ci/ci-myrepo"), "ci-myrepo"},
+		{authv1.UserInfo{Username: sso + "tmeaney@example.com"}, "tmeaney"}, // no extra: the username
+		{authv1.UserInfo{Username: "alice@example.com"}, "alice"},
+		{authv1.UserInfo{Username: "x", Extra: map[string]authv1.ExtraValue{"sessionname": {"bob@example.com"}}}, "bob"}, // impersonated
+	} {
+		if got := NameOf(c.u); got != c.want {
+			t.Errorf("NameOf(%+v) = %q, want %q", c.u, got, c.want)
+		}
+	}
+}
+
 func envAs(username string, admins ...string) *Env {
 	k := fake.NewClientset()
 	k.PrependReactor("create", "selfsubjectreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
-		return true, &authv1.SelfSubjectReview{Status: authv1.SelfSubjectReviewStatus{UserInfo: authv1.UserInfo{Username: username}}}, nil
+		return true, &authv1.SelfSubjectReview{Status: authv1.SelfSubjectReviewStatus{UserInfo: eksUser(username)}}, nil
 	})
 	c := &v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Owner: "tmeaney", Admins: admins}}
 	return &Env{Core: &core.Env{Cluster: c, Kube: k}}

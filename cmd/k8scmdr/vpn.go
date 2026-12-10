@@ -357,10 +357,6 @@ func newVPNCheck() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			w := cmd.OutOrStdout()
-			s, k, domain, err := vpnServer(ctx, args[0])
-			if err != nil {
-				return err
-			}
 			ok := true
 			step := func(name string, err error, fix string) {
 				if err == nil {
@@ -369,6 +365,17 @@ func newVPNCheck() *cobra.Command {
 				}
 				ok = false
 				fmt.Fprintf(w, "✗ %s: %v\n  → %s\n", name, err, fix)
+			}
+			// First what this machine can tell alone: the rest asks the
+			// API, which may be reachable only through the tunnel.
+			api, err := tunnelAPI(args[0])
+			step("the API answers through the tunnel ("+api+")", err, "activate the k8scmdr-"+args[0]+" tunnel in the WireGuard app; if it is active, check `k8scmdr vpn ls "+args[0]+"` from a machine that can reach the cluster")
+			s, k, domain, err := vpnServer(ctx, args[0])
+			if err != nil {
+				if !ok {
+					return errors.New("the VPN is not working from here, and the remaining checks need the API")
+				}
+				return err
 			}
 			srv, _ := s.ServerAddress()
 			name := defaultPeerName()
@@ -390,8 +397,6 @@ func newVPNCheck() *cobra.Command {
 				err = fmt.Errorf("it says %q", strings.TrimSpace(string(b)))
 			}
 			step("/etc/resolver/"+domain+" points at "+srv.Addr().String(), err, "run `k8scmdr vpn join "+args[0]+"` again")
-			api, err := tunnelAPI(args[0])
-			step("the API answers through the tunnel ("+api+")", err, "activate the tunnel in the WireGuard app; check `k8scmdr vpn ls "+args[0]+"`")
 			// Sandbox names, the registry included, are routes on the
 			// gateway, which comes with the first sandbox.
 			if impl, err := platform.InstalledGateway(ctx, k); err == nil && impl == "" {
@@ -558,6 +563,6 @@ A CI job on Linux, with --dns so sandbox names resolve through the tunnel:
 		},
 	}
 	cmd.Flags().StringVarP(&out, "output", "o", "", "where to write the config (default PEER.conf)")
-	cmd.Flags().BoolVar(&dns, "dns", false, "send all DNS through the tunnel (for Linux and CI; macOS uses /etc/resolver from `vpn join`)")
+	cmd.Flags().BoolVar(&dns, "dns", false, "send all DNS through the tunnel (for Linux and CI; macOS uses /etc/resolver from vpn join)")
 	return cmd
 }

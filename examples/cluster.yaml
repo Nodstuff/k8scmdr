@@ -11,7 +11,7 @@ spec:
     tags:
       purpose: k8scmdr-dev
   eks:
-    version: "1.35"
+    version: "1.37"
     network:
       create: true
     nodeGroups:

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -47,6 +48,12 @@ func TestOwnershipPolicy(t *testing.T) {
 	as := func(user string) kubernetes.Interface {
 		c := rest.CopyConfig(cfg)
 		c.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}}
+		// As EKS presents an SSO identity: @ is - in the username, and the
+		// raw session name is in extra.
+		if strings.HasPrefix(user, "arn:") {
+			c.Impersonate.UserName = strings.ReplaceAll(user, "@", "-")
+			c.Impersonate.Extra = map[string][]string{"sessionName": {user[strings.LastIndex(user, "/")+1:]}}
+		}
 		return kubernetes.NewForConfigOrDie(c)
 	}
 	alice, bob, admin := as(sso+"alice@example.com"), as(sso+"bob@example.com"), as(sso+"tmeaney@example.com")
@@ -106,6 +113,16 @@ func TestOwnershipPolicy(t *testing.T) {
 		{"bob can still touch namespaces without an owner", func() error {
 			_, err := bob.CoreV1().ConfigMaps("default").Create(ctx, cm, metav1.CreateOptions{})
 			return err
+		}, true},
+		// Cluster-scoped objects are in no sandbox. A namespaceSelector never
+		// skips them, so the policy must leave them alone itself: `cluster up`
+		// installs the reaper's ClusterRole as a person, not a system: user.
+		{"bob can create a ClusterRole", func() error {
+			_, err := bob.RbacV1().ClusterRoles().Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "x"}}, metav1.CreateOptions{})
+			return err
+		}, true},
+		{"bob can delete a ClusterRole", func() error {
+			return bob.RbacV1().ClusterRoles().Delete(ctx, "x", metav1.DeleteOptions{})
 		}, true},
 		{"the reaper can delete in alice's", func() error {
 			return reaper.CoreV1().ConfigMaps("sbx-a").Delete(ctx, "x", metav1.DeleteOptions{})

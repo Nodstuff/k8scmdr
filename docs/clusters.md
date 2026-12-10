@@ -61,8 +61,24 @@ The kubeconfig holds no credential: it gets tokens from `aws eks get-token`.
 The API's public endpoint is open only while it has to be, and only to the
 address of whoever ran `cluster up`. Once a machine has joined the cluster's
 VPN, the API is reached through the tunnel and the public endpoint closes
-(see [sharing.md](sharing.md)). `cluster up` opens it while it runs and closes
-it again at the end if the tunnel works.
+(see [sharing.md](sharing.md)). While the API answers through your tunnel,
+`cluster up` leaves the endpoint closed. If it does not, `cluster up` opens it
+again to your address, which is how you get back in when the VPN is broken,
+and closes it at the end once the tunnel works.
+
+### Upgrading Kubernetes
+
+Raise `spec.eks.version` one minor version at a time (EKS refuses to skip one)
+and run `cluster up`. Terraform upgrades the control plane in place, then
+replaces the nodes with the new version's AMI and moves the EKS add-ons to
+versions that support it; the platform is reinstalled at the end. Each step
+takes about 15 minutes.
+
+With one node (`min: 1`), everything moves to the new node at once, the VPN
+server included, so sandboxes and the tunnel are unreachable for about four
+minutes in the middle (measured on 1.35 → 1.36 and 1.36 → 1.37). More
+nodes spread the platform's pods, so less moves at once, but the VPN server
+and the gateway run one replica each and still restart once.
 
 ### Teardown
 

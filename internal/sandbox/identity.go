@@ -12,11 +12,9 @@ import (
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 )
 
-// ShortName is the name k8scmdr knows a Kubernetes user by: for an AWS
+// ShortName is the name k8scmdr knows a Kubernetes username by: for an AWS
 // identity (arn:aws:sts::<account>:assumed-role/<role>/<session>) its
-// session name, and in every case without any @domain. The cluster's
-// ownership policy (platform chart, ownership.yaml) computes the same name
-// in CEL, so the two must stay in step.
+// session name, and in every case without any @domain.
 func ShortName(username string) string {
 	if strings.HasPrefix(username, "arn:") {
 		username = username[strings.LastIndex(username, "/")+1:]
@@ -25,38 +23,56 @@ func ShortName(username string) string {
 	return username
 }
 
-// username is who the cluster says is calling.
-func username(ctx context.Context, e *Env) (string, error) {
-	if e.username != "" {
-		return e.username, nil
+// NameOf is the name k8scmdr knows a Kubernetes user by. EKS writes an SSO
+// session name such as alice@example.com into the username as
+// alice-example.com, so its raw session name, which EKS puts in the user's
+// extra sessionName, is used when there is one. The cluster's ownership
+// policy (platform chart, ownership.yaml) computes the same name in CEL, so
+// the two must stay in step. Impersonation lowercases extra keys, hence
+// both spellings.
+func NameOf(u authv1.UserInfo) string {
+	s, ok := u.Extra["sessionName"]
+	if !ok {
+		s = u.Extra["sessionname"]
+	}
+	if len(s) == 1 && s[0] != "" {
+		return ShortName(s[0])
+	}
+	return ShortName(u.Username)
+}
+
+// user is who the cluster says is calling.
+func user(ctx context.Context, e *Env) (authv1.UserInfo, error) {
+	if e.user != nil {
+		return *e.user, nil
 	}
 	r, err := e.Core.Kube.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authv1.SelfSubjectReview{}, metav1.CreateOptions{})
 	if err != nil {
-		return "", fmt.Errorf("asking the cluster who you are: %w", err)
+		return authv1.UserInfo{}, fmt.Errorf("asking the cluster who you are: %w", err)
 	}
-	e.username = r.Status.UserInfo.Username
-	return e.username, nil
+	e.user = &r.Status.UserInfo
+	return *e.user, nil
 }
 
 // system says whether the caller is Kubernetes itself or a service account,
 // such as the reaper: the ownership rules are for people.
 func system(ctx context.Context, e *Env) (bool, error) {
-	u, err := username(ctx, e)
-	return strings.HasPrefix(u, "system:"), err
+	u, err := user(ctx, e)
+	return strings.HasPrefix(u.Username, "system:"), err
 }
 
-// Me is who the cluster says is calling, as ShortName.
+// Me is who the cluster says is calling, as NameOf.
 func Me(ctx context.Context, e *Env) (string, error) {
 	if e.me != "" {
 		return e.me, nil
 	}
-	u, err := username(ctx, e)
+	u, err := user(ctx, e)
 	if err != nil {
 		return "", err
 	}
-	me := ShortName(u)
+	me := NameOf(u)
 	if me == "" || labelValue(me) != me {
-		return "", fmt.Errorf("your name on the cluster, %q, is not usable as a sandbox owner", u)
+		return "", fmt.Errorf("your name on the cluster, %q, is not usable as a sandbox owner", u.Username)
 	}
 	e.me = me
 	return me, nil

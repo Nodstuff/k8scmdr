@@ -75,7 +75,7 @@ type NodeGroup struct {
 
 // EKSSpec describes an EKS cluster k8scmdr creates.
 type EKSSpec struct {
-	// Version of Kubernetes, such as "1.35".
+	// Version of Kubernetes, such as "1.37".
 	// +kubebuilder:validation:Pattern=`^1\.[0-9]+$`
 	Version string `json:"version"`
 	// +optional

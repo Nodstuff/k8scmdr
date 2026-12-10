@@ -454,3 +454,56 @@ func TestKubeconfigsWhenThePublicEndpointIsClosed(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 }
+
+func TestUpKeepsAClosedEndpointClosedWhileTheTunnelWorks(t *testing.T) {
+	for _, tc := range []struct{ tunnel, failedApply bool }{{true, false}, {true, true}, {false, false}} {
+		tunnel := tc.tunnel
+		m, run, store := newManager(t, "203.0.113.7")
+		p := &fakePlatform{}
+		m.Platform = p
+		m.WireGuardDir = t.TempDir()
+		up := true
+		m.Dial = func(string) bool { return up }
+		if err := os.WriteFile(filepath.Join(m.WireGuardDir, "k8scmdr-dev.conf"), []byte("[Peer]\nAllowedIPs = 10.99.0.1/32, 172.20.0.0/16\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Up(context.Background(), eksCluster()); err != nil {
+			t.Fatal(err)
+		}
+		// The first up closed it, as `vpn join` does.
+		c, _ := store.Get(context.Background(), "dev")
+		if c.Annotations[AnnotationPublicAPI] != "closed" || !m.kubeconfigs().PublicClosed("dev") {
+			t.Fatalf("tunnel %v: first up did not close the endpoint", tunnel)
+		}
+		run.applied, p.calls = nil, nil
+		up = tunnel
+		if tc.failedApply {
+			// A failed apply by an older k8scmdr dropped the record's
+			// annotation; this machine's marker still says closed.
+			delete(c.Annotations, AnnotationPublicAPI)
+			if err := store.Put(context.Background(), c); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		next := eksCluster()
+		next.Spec.EKS.Version = "1.36"
+		_, err := m.Up(context.Background(), next)
+		if tunnel {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(run.applied) != 1 || run.applied[0]["endpoint_public_access"] != false {
+				t.Fatalf("tunnel up: applies = %v, want one with the endpoint closed", run.applied)
+			}
+			if len(p.calls) != 1 || p.calls[0] != "install:dev.vpn.yaml" {
+				t.Fatalf("tunnel up: platform calls = %v, want an install through the tunnel", p.calls)
+			}
+			continue
+		}
+		// Tunnel down: up opens the endpoint again so it can get back in.
+		if len(run.applied) == 0 || run.applied[0]["endpoint_public_access"] != true {
+			t.Fatalf("tunnel down: applies = %v, want the endpoint opened", run.applied)
+		}
+	}
+}

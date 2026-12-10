@@ -68,8 +68,10 @@ type Manager struct {
 	// WireGuardDir holds `vpn join` configs; with one, the API is reached
 	// through the tunnel when it is up.
 	WireGuardDir string
-	Now          func() time.Time
-	Log          io.Writer
+	// Dial checks the API answers through the tunnel; nil dials TCP.
+	Dial func(addr string) bool
+	Now  func() time.Time
+	Log  io.Writer
 }
 
 // Platform is the in-cluster layer every cluster runs.
@@ -142,9 +144,19 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 		c.Annotations = map[string]string{}
 	}
 	c.Annotations[AnnotationAPIAllowlist] = allow
-	// `cluster up` needs the public endpoint until it knows the tunnel
-	// works; re-running it is how to get back in when the VPN is broken.
-	delete(c.Annotations, AnnotationPublicAPI)
+	// A closed public endpoint (by the record, or by this machine's marker,
+	// which outlives a failed apply) stays closed while the API answers
+	// through this machine's tunnel. Otherwise `cluster up` opens it, as it
+	// needs it until it knows the tunnel works: re-running it is how to get
+	// back in when the VPN is broken. (Opening it in the same apply as a
+	// version change also makes EKS refuse the second update.)
+	closed := c.Annotations[AnnotationPublicAPI] == "closed" || m.kubeconfigs().PublicClosed(c.Name)
+	keepClosed := closed && m.kubeconfigs().TunnelUp(c.Name)
+	if keepClosed {
+		c.Annotations[AnnotationPublicAPI] = "closed"
+	} else {
+		delete(c.Annotations, AnnotationPublicAPI)
+	}
 
 	if m.LookupZone != nil {
 		id, err := m.LookupZone(ctx, c.Spec.DNS.Zone)
@@ -177,13 +189,16 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 	if eksName == "" {
 		eksName = AWSName(c.Name)
 	}
-	kubeconfig, err := m.writeKubeconfig(c, eksName, out["cluster_endpoint"], out["cluster_ca"])
-	if err != nil {
+	if _, err := m.writeKubeconfig(c, eksName, out["cluster_endpoint"], out["cluster_ca"]); err != nil {
 		return c, err
 	}
 	c.Status.APIServer = out["cluster_endpoint"]
 	c.Status.CertificateAuthority = out["cluster_ca"]
-	if err := m.kubeconfigs().SetPublicClosed(c.Name, false); err != nil {
+	if err := m.kubeconfigs().SetPublicClosed(c.Name, keepClosed); err != nil {
+		return c, err
+	}
+	kubeconfig, err := m.reach(c.Name)
+	if err != nil {
 		return c, err
 	}
 	if err := m.bootstrap(ctx, c, kubeconfig); err != nil {
@@ -463,7 +478,7 @@ func (m *Manager) reach(name string) (string, error) {
 }
 
 func (m *Manager) kubeconfigs() Kubeconfigs {
-	return Kubeconfigs{Dir: m.KubeconfigDir, WireGuardDir: m.WireGuardDir}
+	return Kubeconfigs{Dir: m.KubeconfigDir, WireGuardDir: m.WireGuardDir, Dial: m.Dial}
 }
 
 // KubeconfigPath is where Up writes the cluster's kubeconfig.

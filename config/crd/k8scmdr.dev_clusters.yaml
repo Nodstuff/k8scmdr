@@ -191,7 +191,7 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                   version:
-                    description: Version of Kubernetes, such as "1.35".
+                    description: Version of Kubernetes, such as "1.37".
                     pattern: ^1\.[0-9]+$
                     type: string
                 required:

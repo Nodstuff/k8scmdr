@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,7 +60,8 @@ type Env struct {
 	// list.
 	Scope project.Scope
 
-	username, me string // who the cluster says is calling, once asked
+	user *authv1.UserInfo // who the cluster says is calling, once asked
+	me   string
 }
 
 func (e *Env) logf(format string, a ...any) {

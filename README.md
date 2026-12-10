@@ -112,7 +112,7 @@ spec:
   provider: eks
   aws: { accountId: "123456789012", region: eu-west-2 }
   eks:
-    version: "1.35"
+    version: "1.37"
     network: { create: true }
     nodeGroups:
       - { name: general, instanceTypes: [m8g.xlarge], min: 1, max: 6 }

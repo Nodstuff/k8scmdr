@@ -3,7 +3,7 @@
 # also stops kubectl and Helm by hand. People only: Kubernetes itself and
 # service accounts (the reaper, controllers, kubelets) are system: users.
 #
-# A user's name is computed as sandbox.ShortName does in Go: an AWS
+# A user's name is computed as sandbox.NameOf does in Go: an AWS
 # identity's session name, without any @domain.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -21,11 +21,33 @@ spec:
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
         resources: ["*"]
+  # A namespaceSelector never skips cluster-scoped objects other than
+  # Namespaces (ClusterRoles, CRDs...). They are in no sandbox, so leave
+  # them alone; without this, namespaceObject is null and the policy fails
+  # closed on them. (request.namespace is absent, not empty, for them.)
+  matchConditions:
+    - name: namespace-or-namespaced
+      expression: >-
+        has(request.namespace)
+        || (request.resource.group == '' && request.resource.resource == 'namespaces')
   variables:
     - name: parts
       expression: "request.userInfo.username.split('/')"
+    # EKS writes an SSO session name's @ as - in the username; the raw
+    # session name is in extra, as sandbox.NameOf reads it. Impersonation
+    # lowercases extra keys, hence both spellings.
+    - name: extra
+      expression: >-
+        !has(request.userInfo.extra) ? [] :
+        'sessionName' in request.userInfo.extra ? request.userInfo.extra['sessionName'] :
+        'sessionname' in request.userInfo.extra ? request.userInfo.extra['sessionname'] : []
+    - name: session
+      expression: >-
+        size(variables.extra) == 1 && variables.extra[0] != ''
+        ? variables.extra[0]
+        : variables.parts[size(variables.parts) - 1]
     - name: who
-      expression: "variables.parts[size(variables.parts) - 1].split('@')[0]"
+      expression: "variables.session.split('@')[0]"
     # The namespace whose owner counts: for a Namespace, itself as it was
     # (as it will be, when it is being created); else the one it is in.
     - name: ns
