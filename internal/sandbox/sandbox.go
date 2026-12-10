@@ -19,6 +19,7 @@ import (
 	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
@@ -37,8 +38,8 @@ const (
 	// images.
 	RecordName = "k8scmdr-sandbox"
 
-	LabelSandbox = "k8scmdr.dev/sandbox"
-	LabelOwner   = "k8scmdr.dev/owner"
+	LabelSandbox = project.LabelSandbox
+	LabelOwner   = project.LabelOwner
 	LabelProject = "k8scmdr.dev/project"
 	// AnnotationExpiresAt is when the reaper deletes the sandbox (RFC 3339).
 	AnnotationExpiresAt = "k8scmdr.dev/expires-at"
@@ -59,6 +60,12 @@ type Env struct {
 	// Scope says which kinds the cluster namespaces; nil uses a built-in
 	// list.
 	Scope project.Scope
+	// Uninstall removes a release; nil uses Core.Helm. For tests.
+	Uninstall func(ctx context.Context, name, ns string) error
+	// Dynamic and Mapper reach custom and cluster-scoped kinds; nil builds
+	// them from Core.Config. For tests.
+	Dynamic dynamic.Interface
+	Mapper  meta.RESTMapper
 
 	user *authv1.UserInfo // who the cluster says is calling, once asked
 	me   string
@@ -79,6 +86,9 @@ type Record struct {
 	Images     map[string]build.Image
 	Release    string
 	DeployedAt time.Time
+	// ClusterScoped are the cluster-scoped objects the release makes, which
+	// the Project allows; `down` and `status` look for them.
+	ClusterScoped []ClusterObject
 }
 
 // Options for Deploy.
@@ -196,6 +206,7 @@ func Deploy(ctx context.Context, e *Env, o Options) (*Result, error) {
 		}
 		return nil, fmt.Errorf("%s cannot run as a namespace sandbox:%s\n(nothing was installed; `k8scmdr render` shows the same check)", plan.Release, b.String())
 	}
+	clusterObjs := recordedObjects(r, e.Scope)
 	for _, name := range slices.Sorted(maps.Keys(plan.Secrets)) {
 		if err := applySecret(ctx, e, ns, name, plan.Secrets[name]); err != nil {
 			return nil, err
@@ -203,7 +214,7 @@ func Deploy(ctx context.Context, e *Env, o Options) (*Result, error) {
 	}
 	// Keep generated values before installing, so a failed install that
 	// is retried gets the same passwords its volumes already hold.
-	rec := &Record{Sandbox: s, SandboxDir: o.SandboxDir, Randoms: d.Random.Values(), Images: images, Release: plan.Release, DeployedAt: prev.DeployedAt}
+	rec := &Record{Sandbox: s, SandboxDir: o.SandboxDir, Randoms: d.Random.Values(), Images: images, Release: plan.Release, DeployedAt: prev.DeployedAt, ClusterScoped: clusterObjs}
 	if err := save(ctx, e, ns, rec); err != nil {
 		return nil, err
 	}
@@ -215,6 +226,9 @@ func Deploy(ctx context.Context, e *Env, o Options) (*Result, error) {
 		PostRenderer: plan.PostRenderer(), Timeout: InstallTimeout, HooksOnly: true,
 	})
 	if err != nil {
+		if ce := explainConflict(err, s.Name); ce != nil {
+			return nil, fmt.Errorf("installing %s: %w", plan.Release, ce)
+		}
 		return nil, fmt.Errorf("installing %s: %w (see `k8scmdr status %s`)", plan.Release, err, s.Name)
 	}
 	e.logf("→ waiting up to %s for its workloads\n", InstallTimeout-time.Since(start).Round(time.Second))
@@ -408,22 +422,7 @@ func Extend(ctx context.Context, e *Env, name string, d time.Duration) (time.Tim
 }
 
 // labelValue makes s fit a label value.
-func labelValue(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
-			b.WriteRune(r)
-		default:
-			b.WriteRune('_')
-		}
-	}
-	out := b.String()
-	if len(out) > 63 {
-		out = out[:63]
-	}
-	return strings.Trim(out, "-_.")
-}
+func labelValue(s string) string { return project.LabelValue(s) }
 
 func applySecret(ctx context.Context, e *Env, ns, name string, data map[string]string) error {
 	sec := &corev1.Secret{
@@ -452,12 +451,14 @@ func save(ctx context.Context, e *Env, ns string, r *Record) error {
 	}
 	randoms, _ := json.Marshal(r.Randoms)
 	images, _ := json.Marshal(r.Images)
+	cluster, _ := json.Marshal(r.ClusterScoped)
 	data := map[string]string{
-		"sandbox.yaml": string(spec),
-		"sandboxDir":   r.SandboxDir,
-		"randoms.json": string(randoms),
-		"images.json":  string(images),
-		"release":      r.Release,
+		"sandbox.yaml":       string(spec),
+		"sandboxDir":         r.SandboxDir,
+		"randoms.json":       string(randoms),
+		"images.json":        string(images),
+		"release":            r.Release,
+		"clusterScoped.json": string(cluster),
 	}
 	if !r.DeployedAt.IsZero() {
 		data["deployedAt"] = r.DeployedAt.Format(time.RFC3339)
@@ -490,6 +491,11 @@ func parseRecord(data map[string][]byte) (*Record, error) {
 			return nil, err
 		}
 	}
+	if b := data["clusterScoped.json"]; len(b) > 0 {
+		if err := json.Unmarshal(b, &r.ClusterScoped); err != nil {
+			return nil, err
+		}
+	}
 	if t, err := time.Parse(time.RFC3339, string(data["deployedAt"])); err == nil {
 		r.DeployedAt = t
 	}
@@ -501,7 +507,7 @@ var httpRoutes = schema.GroupVersionResource{Group: "gateway.networking.k8s.io",
 // URLs are the sandbox's HTTPRoute hostnames, https once the cluster has
 // its certificate.
 func URLs(ctx context.Context, e *Env, name string) ([]string, error) {
-	dc, err := dynamic.NewForConfig(e.Core.Config)
+	dc, err := e.dyn()
 	if err != nil {
 		return nil, err
 	}
@@ -551,9 +557,14 @@ func unstructuredStrings(obj map[string]any, path ...string) ([]string, bool, er
 }
 
 // Down removes a sandbox in order: its HTTPRoutes (so nothing reaches it
-// part-way), its release (if e.Core.Helm is set; deleting the namespace
-// removes it anyway), its tenant on the core, then its namespace and with it
-// every volume.
+// part-way), its release (which removes the cluster-scoped objects it made
+// and stops whatever creates namespaces), the images it pushed, the
+// namespaces it owns beyond its own, its tenant on the core, then its own
+// namespace and with it every volume.
+//
+// If the release will not uninstall and it made cluster-scoped objects,
+// Down stops there: deleting the namespace would leave them behind. The
+// reaper tries again on its next sweep.
 func Down(ctx context.Context, e *Env, name string) error {
 	if err := core.ValidateName(name); err != nil {
 		return err
@@ -563,6 +574,7 @@ func Down(ctx context.Context, e *Env, name string) error {
 	switch {
 	case apierrors.IsNotFound(err):
 		e.logf("→ namespace %s is already gone\n", ns)
+		cur = nil
 	case err != nil:
 		return err
 	case cur.Labels[LabelSandbox] != name:
@@ -575,25 +587,14 @@ func Down(ctx context.Context, e *Env, name string) error {
 		if err := deleteRoutes(ctx, e, ns); err != nil {
 			return err
 		}
-		rec, err := Get(ctx, e, name)
-		if err != nil {
-			e.logf("  no record, so no release or images to delete: %v\n", err)
-			break
+		if err := downRelease(ctx, e, name, ns); err != nil {
+			return err
 		}
-		if rec.Release != "" && e.Core.Helm != nil {
-			e.logf("→ helm uninstall %s\n", rec.Release)
-			if err := e.Core.Helm.Uninstall(ctx, rec.Release, ns); err != nil {
-				e.logf("  uninstall: %v (deleting the namespace anyway)\n", err)
-			}
-		}
-		if len(rec.Images) > 0 {
-			e.logf("→ deleting %d image(s) from the registry\n", len(rec.Images))
-			if err := deleteImages(ctx, e, rec.Images); err != nil {
-				// The registry is a cache: a leftover image costs disk, not
-				// correctness, so it does not stop the teardown.
-				e.logf("  images: %v\n", err)
-			}
-		}
+	}
+	// With no sandbox namespace there is no owner to check, so downOwned
+	// only reports what is labelled for it.
+	if err := downOwned(ctx, e, name, cur); err != nil {
+		return err
 	}
 	e.logf("→ deleting tenant %s\n", name)
 	if err := core.DeleteTenant(ctx, e.Core, name); err != nil {
@@ -603,8 +604,47 @@ func Down(ctx context.Context, e *Env, name string) error {
 	return deleteNamespace(ctx, e, ns)
 }
 
+// downRelease uninstalls the sandbox's release and deletes its images.
+func downRelease(ctx context.Context, e *Env, name, ns string) error {
+	rec, err := Get(ctx, e, name)
+	if apierrors.IsNotFound(err) {
+		e.logf("  no record, so no release or images to delete\n")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rec.Release != "" {
+		e.logf("→ helm uninstall %s\n", rec.Release)
+		if err := e.uninstall(ctx, rec.Release, ns); err != nil {
+			if len(rec.ClusterScoped) > 0 {
+				return fmt.Errorf("uninstalling %s: %w\n(%d cluster-scoped object(s) belong to it, so the namespace is kept until it is gone)", rec.Release, err, len(rec.ClusterScoped))
+			}
+			e.logf("  uninstall: %v (deleting the namespace anyway)\n", err)
+		} else if len(rec.ClusterScoped) > 0 {
+			// A chart can keep an object with helm.sh/resource-policy: keep.
+			if left, err := clusterObjects(ctx, e, name, rec.ClusterScoped); err != nil {
+				e.logf("  could not check for cluster-scoped leftovers: %v\n", err)
+			} else {
+				for _, o := range left {
+					e.logf("  left behind: %s %s (the chart keeps it)\n", o.Kind, o.Name)
+				}
+			}
+		}
+	}
+	if len(rec.Images) > 0 {
+		e.logf("→ deleting %d image(s) from the registry\n", len(rec.Images))
+		if err := deleteImages(ctx, e, rec.Images); err != nil {
+			// The registry is a cache: a leftover image costs disk, not
+			// correctness, so it does not stop the teardown.
+			e.logf("  images: %v\n", err)
+		}
+	}
+	return nil
+}
+
 func deleteRoutes(ctx context.Context, e *Env, ns string) error {
-	dc, err := dynamic.NewForConfig(e.Core.Config)
+	dc, err := e.dyn()
 	if err != nil {
 		return err
 	}
@@ -616,8 +656,14 @@ func deleteRoutes(ctx context.Context, e *Env, ns string) error {
 }
 
 func deleteNamespace(ctx context.Context, e *Env, ns string) error {
+	return deleteNamespaceUID(ctx, e, ns, nil)
+}
+
+// deleteNamespaceUID deletes ns, only if it is still the namespace with the
+// UID in pre (when given), and waits for it to go.
+func deleteNamespaceUID(ctx context.Context, e *Env, ns string, pre *metav1.Preconditions) error {
 	nss := e.Core.Kube.CoreV1().Namespaces()
-	err := nss.Delete(ctx, ns, metav1.DeleteOptions{})
+	err := nss.Delete(ctx, ns, metav1.DeleteOptions{Preconditions: pre})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}

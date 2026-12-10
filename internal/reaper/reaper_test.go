@@ -1,13 +1,25 @@
 package reaper
 
 import (
+	"bytes"
+	"context"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+	"github.com/Nodstuff/k8scmdr/internal/core"
 	"github.com/Nodstuff/k8scmdr/internal/sandbox"
 )
 
@@ -36,5 +48,111 @@ func TestDue(t *testing.T) {
 	want := []string{"early", "late", "now"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Due = %v, want %v", got, want)
+	}
+}
+
+func TestDueIgnoresNamespacesThatOnlyCarryTheLabel(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	// An app's namespace copied the sandbox's labels, expiry included.
+	got := Due([]corev1.Namespace{
+		ns("sbx-app", "app", "2026-12-09T10:00:00Z"),
+		ns("app-hub", "app", "2026-12-09T10:00:00Z"),
+	}, now)
+	if !reflect.DeepEqual(got, []string{"app"}) {
+		t.Fatalf("Due = %v, want app once", got)
+	}
+}
+
+func TestSweepUninstallsThenDeletesOwnedNamespaces(t *testing.T) {
+	now := time.Now()
+	expired := now.Add(-time.Hour).UTC().Format(time.RFC3339)
+	future := now.Add(time.Hour).UTC().Format(time.RFC3339)
+	label := func(n corev1.Namespace, kv ...string) corev1.Namespace {
+		for i := 0; i+1 < len(kv); i += 2 {
+			n.Labels[kv[i]] = kv[i+1]
+		}
+		return n
+	}
+	nss := []corev1.Namespace{
+		label(ns("sbx-app", "app", expired), sandbox.LabelOwner, "alice"),
+		label(ns("sbx-live", "live", future), sandbox.LabelOwner, "alice"),
+		label(ns("app-hub", "app", ""), sandbox.LabelOwner, "alice"),
+		label(ns("live-hub", "live", ""), sandbox.LabelOwner, "alice"),
+		label(ns("lost-hub", "lost", ""), sandbox.LabelOwner, "alice"),
+		label(ns("kube-system", "app", ""), sandbox.LabelOwner, "alice"),
+	}
+	var objs []runtime.Object
+	for i := range nss {
+		objs = append(objs, &nss[i])
+	}
+	objs = append(objs, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: sandbox.RecordName, Namespace: "sbx-app"},
+		Data:       map[string][]byte{"release": []byte("demo"), "sandbox.yaml": []byte("{}")},
+	})
+	k := fake.NewClientset(objs...)
+	k.PrependReactor("create", "selfsubjectreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &authv1.SelfSubjectReview{Status: authv1.SelfSubjectReviewStatus{UserInfo: authv1.UserInfo{Username: "system:serviceaccount:k8scmdr-system:k8scmdr-reaper"}}}, nil
+	})
+	routes := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{routes: "HTTPRouteList"})
+	dyn.PrependReactor("delete-collection", "httproutes", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, nil })
+
+	var uninstalled []string
+	var seen []string
+	log := &bytes.Buffer{}
+	e := &sandbox.Env{
+		Core: &core.Env{Cluster: &v1alpha1.Cluster{}, Kube: k, Log: log},
+		Log:  log, Dynamic: dyn,
+		Uninstall: func(ctx context.Context, name, ns string) error {
+			uninstalled = append(uninstalled, name+"@"+ns)
+			all, err := k.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+			if err != nil {
+				return err
+			}
+			for _, n := range all.Items {
+				seen = append(seen, n.Name)
+			}
+			return nil
+		},
+	}
+	reported = ""
+	if err := Sweep(context.Background(), e, now); err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	// Only the expired sandbox goes, and its release is uninstalled while
+	// its namespaces are all still there.
+	if !slices.Equal(uninstalled, []string{"demo@sbx-app"}) {
+		t.Errorf("uninstalled %v", uninstalled)
+	}
+	if !slices.Contains(seen, "app-hub") || !slices.Contains(seen, "sbx-app") {
+		t.Errorf("the release was uninstalled after namespaces went: saw %v", seen)
+	}
+	l, err := k.CoreV1().Namespaces().List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, n := range l.Items {
+		left = append(left, n.Name)
+	}
+	slices.Sort(left)
+	want := []string{"kube-system", "live-hub", "lost-hub", "sbx-live"}
+	if !slices.Equal(left, want) {
+		t.Errorf("left %v, want %v\n%s", left, want, log)
+	}
+	if !strings.Contains(log.String(), "namespace lost-hub is labelled for a sandbox that does not exist; leaving it") {
+		t.Errorf("orphan not reported:\n%s", log)
+	}
+	// Reported once, not on every sweep. (The first sweep's own teardown
+	// changed what is orphaned, so it takes one more to settle.)
+	if err := Sweep(context.Background(), e, now); err != nil {
+		t.Fatal(err)
+	}
+	log.Reset()
+	if err := Sweep(context.Background(), e, now); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log.String(), "lost-hub") {
+		t.Errorf("orphan reported again:\n%s", log)
 	}
 }

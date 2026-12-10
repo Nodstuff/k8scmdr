@@ -307,7 +307,7 @@ func newDown() *cobra.Command {
 	var clusterName string
 	cmd := &cobra.Command{
 		Use:   "down NAME",
-		Short: "Delete a sandbox: its release, namespace, volumes and tenant",
+		Short: "Delete a sandbox: its release, owned namespaces, namespace, volumes and tenant",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -530,6 +530,7 @@ func writeStatus(ctx context.Context, e *sandbox.Env, name string, w io.Writer) 
 		fmt.Fprintf(t, "%s\t%s\t%v\t%d\t%s\n", p.Name, p.Phase, p.Ready, p.Restarts, orDash(p.Problem))
 	}
 	t.Flush()
+	writeOwned(ctx, e, name, w)
 	if len(st.Events) > 0 {
 		fmt.Fprintln(w, "\nRecent warnings:")
 		for _, ev := range st.Events {
@@ -537,6 +538,37 @@ func writeStatus(ctx context.Context, e *sandbox.Env, name string, w io.Writer) 
 		}
 	}
 	return nil
+}
+
+// writeOwned lists what the sandbox owns outside its namespace: namespaces
+// its app made, and the cluster-scoped objects of its release.
+func writeOwned(ctx context.Context, e *sandbox.Env, name string, w io.Writer) {
+	x, err := sandbox.Owned(ctx, e, name)
+	if err != nil {
+		fmt.Fprintf(w, "\n(could not read everything the sandbox owns: %v)\n", err)
+	}
+	if len(x.Namespaces) > 0 {
+		fmt.Fprintln(w)
+		t := newTable(w)
+		fmt.Fprintln(t, "OWNED NAMESPACE\tOWNER\tDOWN DELETES")
+		for _, n := range x.Namespaces {
+			del := "yes"
+			if n.Keep != "" {
+				del = "no: " + n.Keep
+			}
+			fmt.Fprintf(t, "%s\t%s\t%s\n", n.Name, orDash(n.Owner), del)
+		}
+		t.Flush()
+	}
+	if len(x.Objects) > 0 {
+		fmt.Fprintln(w)
+		t := newTable(w)
+		fmt.Fprintln(t, "CLUSTER-SCOPED OBJECT")
+		for _, o := range x.Objects {
+			fmt.Fprintf(t, "%s/%s\n", strings.ToLower(o.Kind), o.Name)
+		}
+		t.Flush()
+	}
 }
 
 // redeploy deploys a sandbox again as it was last brought up.

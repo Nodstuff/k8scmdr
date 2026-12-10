@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 	"github.com/Nodstuff/k8scmdr/internal/platform"
+	"github.com/Nodstuff/k8scmdr/internal/project"
 	"github.com/Nodstuff/k8scmdr/internal/sandbox"
 )
 
@@ -39,7 +41,9 @@ func Due(nss []corev1.Namespace, now time.Time) []string {
 	for i := range nss {
 		name := nss[i].Labels[sandbox.LabelSandbox]
 		at := sandbox.ExpiresAt(&nss[i])
-		if name == "" || at.IsZero() || at.After(now) {
+		// Only a sandbox's own namespace expires it, not one that merely
+		// carries its label.
+		if name == "" || nss[i].Name != project.Namespace(name) || at.IsZero() || at.After(now) {
 			continue
 		}
 		ds = append(ds, due{name, at})
@@ -60,6 +64,7 @@ func Sweep(ctx context.Context, e *sandbox.Env, now time.Time) error {
 		return err
 	}
 	var first error
+	reportOrphans(e, nss.Items)
 	for _, name := range Due(nss.Items, now) {
 		logf(e.Log, "sandbox %s expired; tearing it down", name)
 		dctx, cancel := context.WithTimeout(ctx, DownTimeout)
@@ -75,6 +80,27 @@ func Sweep(ctx context.Context, e *sandbox.Env, now time.Time) error {
 		logf(e.Log, "sandbox %s is gone", name)
 	}
 	return first
+}
+
+// reported are the orphans last logged, so a namespace is reported when it
+// appears, not every sweep.
+var reported string
+
+// reportOrphans logs namespaces labelled for a sandbox that does not exist.
+// The reaper never deletes them: the label alone does not prove the sandbox
+// ever owned them.
+func reportOrphans(e *sandbox.Env, nss []corev1.Namespace) {
+	orphans := sandbox.OrphansOf(nss)
+	names := make([]string, len(orphans))
+	for i, o := range orphans {
+		names[i] = o.Name
+	}
+	if key := strings.Join(names, ","); key != reported {
+		reported = key
+		for _, o := range orphans {
+			logf(e.Log, "namespace %s is labelled for a sandbox that does not exist; leaving it", o.Name)
+		}
+	}
 }
 
 // Run sweeps every Interval until ctx ends.

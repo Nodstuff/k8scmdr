@@ -57,3 +57,15 @@ func TestTeardownKeepsTheVPNUntilLast(t *testing.T) {
 		t.Errorf("workloads not stopped with the VPN spared: %q", order)
 	}
 }
+
+func TestOwnsNamespace(t *testing.T) {
+	for name, want := range map[string]bool{
+		"default": true, "kube-system": true, "kube-public": true, "kube-anything": true,
+		"k8scmdr-system": true, "cert-manager": true, "envoy-gateway-system": true, "portus-system": true,
+		"sbx-demo": false, "app-demo": false, "kubernetes": false,
+	} {
+		if got := OwnsNamespace(name); got != want {
+			t.Errorf("OwnsNamespace(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

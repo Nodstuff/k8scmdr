@@ -57,6 +57,9 @@ func List(ctx context.Context, e *Env) ([]Row, error) {
 	rows := make([]Row, len(nss.Items))
 	var wg sync.WaitGroup
 	for i, ns := range nss.Items {
+		if !IsSandbox(&ns) {
+			continue
+		}
 		rows[i] = Row{
 			Name: ns.Labels[LabelSandbox], Project: ns.Labels[LabelProject], Owner: ns.Labels[LabelOwner],
 			Created: ns.CreationTimestamp.Time, Terminating: ns.Status.Phase == corev1.NamespaceTerminating,
@@ -87,6 +90,8 @@ func List(ctx context.Context, e *Env) ([]Row, error) {
 		})
 	}
 	wg.Wait()
+	// Namespaces that only carry a sandbox's label are not sandboxes.
+	rows = slices.DeleteFunc(rows, func(r Row) bool { return r.Name == "" })
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
 	return rows, nil
 }

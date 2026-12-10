@@ -4,8 +4,9 @@ metadata:
   name: k8scmdr-reaper
   namespace: {{ .Release.Namespace }}
 ---
-# The reaper deletes whole sandboxes: their namespaces, whatever their
-# releases made, and their tenants' records in the core. It may read and
+# The reaper deletes whole sandboxes: their namespaces (and the ones their
+# apps made), and, by uninstalling their releases, the cluster-scoped objects
+# those made; and their tenants' records in the core. It may read and
 # delete anything, but writes only namespaces' expiry, secrets (Helm's
 # release records, the NATS accounts) and pods (to nudge NATS to reload).
 apiVersion: rbac.authorization.k8s.io/v1
