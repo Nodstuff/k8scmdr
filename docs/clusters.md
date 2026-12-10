@@ -276,6 +276,7 @@ spec:
     portus:
       aiGateway:
         jwtIssuers: [https://dex.dev.sbx.example.com]   # optional
+        ledgerClients: [myapp]                           # optional
         webhook:                                        # optional
           url: http://hub.myapp.svc:8080/portus/events
           secretName: portus-events-hmac   # in portus-system, key `secret`
@@ -288,6 +289,13 @@ spec:
   cluster. Create the Secret in `portus-system` before `cluster up`; the
   ledger does not start without it.
 - **`jwtIssuers`** are the OAuth issuers whose tokens an AIRoute may accept.
+- **The ledger's network:** k8scmdr owns a NetworkPolicy, `k8scmdr-ledger`
+  in `portus-system`. It admits the data planes (from any namespace) and
+  Portus's own pods on both ports. Pods in the namespaces listed in
+  `ledgerClients` get the HTTP port, which serves usage reads (some without
+  a token) and API key administration. Don't add policies to `portus-system`
+  yourself: one that misses a data plane stops metering, and the only sign is
+  a warning in the data plane's log.
 - Removing `aiGateway` turns it off on the next `cluster up`. The CRDs and
   their objects stay, but nothing serves them.
 

@@ -207,9 +207,19 @@ func (g GatewayOptions) values() map[string]any {
 	if g.Implementation == "" {
 		return map[string]any{"implementation": "", "service": ""}
 	}
+	ai := map[string]any{"enabled": false}
+	if g.Implementation == v1alpha1.GatewayPortus && g.AI != nil {
+		clients := g.AI.LedgerClients
+		if clients == nil {
+			clients = []string{}
+		}
+		ai = map[string]any{"enabled": true, "ledgerClients": clients}
+	}
 	return map[string]any{
-		"implementation": string(g.Implementation),
-		"service":        GatewayServiceFQDN(g.Implementation),
+		"implementation":  string(g.Implementation),
+		"service":         GatewayServiceFQDN(g.Implementation),
+		"aiGateway":       ai,
+		"portusNamespace": portusNamespace,
 	}
 }
 

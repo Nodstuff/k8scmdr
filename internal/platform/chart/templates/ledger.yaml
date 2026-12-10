@@ -1,0 +1,42 @@
+{{- with .Values.gateway.aiGateway }}
+{{- if .enabled }}
+# Portus's ledger serves usage and key administration on its HTTP port, some
+# of it without a token, and takes usage from the data planes on its mTLS
+# gRPC port. Only those may reach it: the data planes, wherever their
+# Gateway is; Portus's own pods; and the namespaces the cluster lists in
+# spec.gateway.portus.aiGateway.ledgerClients. Tenants write no policy in
+# portus-system.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: k8scmdr-ledger
+  namespace: {{ $.Values.gateway.portusNamespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: ledger
+      app.kubernetes.io/instance: portus-gateway
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: dataplane
+              app.kubernetes.io/managed-by: portus-gateway
+      ports:
+        - { port: {{ .grpcPort }}, protocol: TCP }
+        - { port: {{ .httpPort }}, protocol: TCP }
+    {{- with .ledgerClients }}
+    - from:
+        {{- range . }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      ports:
+        - { port: {{ $.Values.gateway.aiGateway.httpPort }}, protocol: TCP }
+    {{- end }}
+{{- end }}
+{{- end }}

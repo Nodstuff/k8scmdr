@@ -12,6 +12,14 @@ gateway:
   # The largest request the registry route takes (a layer upload chunk);
   # Portus only. 100 GiB.
   registryMaxBytes: 107374182400
+  portusNamespace: portus-system
+  # Portus's AI gateway: when on, a NetworkPolicy admits only the data
+  # planes, Portus's pods and ledgerClients (namespaces) to the ledger.
+  aiGateway:
+    enabled: false
+    grpcPort: 9444
+    httpPort: 8083
+    ledgerClients: []
 # tls: issue *.<cluster>.<zone> with Let's Encrypt DNS-01 on Route53 and
 # serve HTTPS on the gateway. Needs the zone delegated to Route53.
 tls:

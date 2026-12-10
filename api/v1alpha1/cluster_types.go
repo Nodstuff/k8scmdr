@@ -383,6 +383,12 @@ type PortusAIGateway struct {
 	// accept (an AIRoute's spec.auth.jwt.issuer must be one of them).
 	// +optional
 	JWTIssuers []string `json:"jwtIssuers,omitempty"`
+
+	// LedgerClients are the namespaces whose pods may reach the ledger's
+	// HTTP API: usage reads and API key administration. A NetworkPolicy
+	// admits only these, Portus's own pods and the data planes.
+	// +optional
+	LedgerClients []string `json:"ledgerClients,omitempty"`
 }
 
 // PortusWebhook is where the ledger POSTs its events, each signed with an

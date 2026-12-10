@@ -330,6 +330,13 @@
                       },
                       "type": "array"
                     },
+                    "ledgerClients": {
+                      "description": "LedgerClients are the namespaces whose pods may reach the ledger's\nHTTP API: usage reads and API key administration. A NetworkPolicy\nadmits only these, Portus's own pods and the data planes.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "webhook": {
                       "additionalProperties": false,
                       "description": "Webhook receives the ledger's budget and refusal events. One per\ncluster. Off when absent.",

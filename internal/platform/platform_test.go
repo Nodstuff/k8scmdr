@@ -241,3 +241,25 @@ func TestPortusAIGateway(t *testing.T) {
 		t.Errorf("{} turns it on with no webhook: %v", v)
 	}
 }
+
+// With the AI gateway on, the platform owns the ledger's NetworkPolicy:
+// data planes from any namespace, and the listed clients on HTTP only.
+func TestLedgerNetworkPolicy(t *testing.T) {
+	o := Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: portus}
+	if strings.Contains(render(t, o), "k8scmdr-ledger") {
+		t.Fatal("a ledger policy without the AI gateway")
+	}
+	o.Gateway = GatewayFor(&v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Gateway: &v1alpha1.GatewaySpec{Portus: &v1alpha1.PortusSpec{
+		AIGateway: &v1alpha1.PortusAIGateway{LedgerClients: []string{"apps"}},
+	}}}}, v1alpha1.GatewayPortus)
+	out := render(t, o)
+	for _, want := range []string{
+		"name: k8scmdr-ledger", "namespace: portus-system",
+		"app.kubernetes.io/component: dataplane", "port: 9444",
+		`kubernetes.io/metadata.name: "apps"`, "port: 8083",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
