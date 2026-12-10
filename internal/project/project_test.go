@@ -205,3 +205,33 @@ func TestNeedsLetsProvidersReadOptions(t *testing.T) {
 		t.Fatalf("a misspelt option should be rejected, got %v", err)
 	}
 }
+
+func TestHostnames(t *testing.T) {
+	r := &Rendered{Manifest: `---
+# Source: app/templates/route.yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: web}
+spec:
+  hostnames: [b.dev.sbx.example.com, a.dev.sbx.example.com]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata: {name: api}
+spec:
+  hostnames: [a.dev.sbx.example.com]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web}
+spec:
+  hostnames: [not-a-route.example.com]
+`}
+	got, err := Hostnames(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "a.dev.sbx.example.com,b.dev.sbx.example.com" {
+		t.Fatalf("Hostnames = %v", got)
+	}
+}

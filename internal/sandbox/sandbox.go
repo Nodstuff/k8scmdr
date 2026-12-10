@@ -196,6 +196,13 @@ func Deploy(ctx context.Context, e *Env, o Options) (*Result, error) {
 		}
 		return nil, fmt.Errorf("%s cannot run as a namespace sandbox:%s\n(nothing was installed; `k8scmdr render` shows the same check)", plan.Release, b.String())
 	}
+	dc, err := dynamic.NewForConfig(e.Core.Config)
+	if err != nil {
+		return nil, err
+	}
+	if err := hostnamesFree(ctx, dc, ns, r); err != nil {
+		return nil, err
+	}
 	for _, name := range slices.Sorted(maps.Keys(plan.Secrets)) {
 		if err := applySecret(ctx, e, ns, name, plan.Secrets[name]); err != nil {
 			return nil, err
@@ -497,6 +504,50 @@ func parseRecord(data map[string][]byte) (*Record, error) {
 }
 
 var httpRoutes = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+
+// claimingRoutes are the route kinds whose hostnames another namespace may
+// already claim on the shared gateway.
+var claimingRoutes = []schema.GroupVersionResource{
+	httpRoutes,
+	{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "grpcroutes"},
+}
+
+// hostnamesFree refuses a deploy whose routes claim a hostname a route in
+// another namespace already has: the gateway would split traffic between
+// them, or pick one, and nothing else would notice. Sandbox names share
+// *.<cluster>.<zone> with apps deployed outside sandboxes.
+func hostnamesFree(ctx context.Context, dc dynamic.Interface, ns string, r *project.Rendered) error {
+	mine, err := project.Hostnames(r)
+	if err != nil || len(mine) == 0 {
+		return err
+	}
+	var clashes []string
+	for _, gvr := range claimingRoutes {
+		list, err := dc.Resource(gvr).List(ctx, metav1.ListOptions{})
+		if apierrors.IsNotFound(err) {
+			continue // the cluster does not serve this kind
+		}
+		if err != nil {
+			return fmt.Errorf("listing %s to check hostnames: %w", gvr.Resource, err)
+		}
+		for _, rt := range list.Items {
+			if rt.GetNamespace() == ns {
+				continue
+			}
+			hosts, _, _ := unstructuredStrings(rt.Object, "spec", "hostnames")
+			for _, h := range hosts {
+				if slices.Contains(mine, h) {
+					clashes = append(clashes, fmt.Sprintf("%s (%s %s/%s)", h, rt.GetKind(), rt.GetNamespace(), rt.GetName()))
+				}
+			}
+		}
+	}
+	if len(clashes) > 0 {
+		slices.Sort(clashes)
+		return fmt.Errorf("hostnames already taken on this cluster: %s\n(nothing was installed; pick another sandbox name with --name)", strings.Join(clashes, ", "))
+	}
+	return nil
+}
 
 // URLs are the sandbox's HTTPRoute hostnames, https once the cluster has
 // its certificate.
