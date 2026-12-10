@@ -174,6 +174,41 @@ spec:
 Nothing is exposed outside the cluster: a LoadBalancer Service would be a
 public load balancer.
 
+### Apps outside sandboxes
+
+The shared Gateway is the only way in, for sandboxes and for anything you
+deploy into a cluster by hand. A chart or kustomization that brings its own
+Gateway or LoadBalancer Service needs those parts turned off; attach its
+routes to the shared Gateway instead:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: hub, namespace: myapp }
+spec:
+  parentRefs:
+    - { name: sandboxes, namespace: k8scmdr-system, sectionName: https }
+  hostnames: [hub.dev.sbx.example.com]
+  rules:
+    - backendRefs: [{ name: hub, port: 8080 }]
+```
+
+- The Gateway is `k8scmdr-system/sandboxes`. Its listeners are `http`, and
+  `https` once the cluster has its wildcard certificate. Either accepts
+  routes from every namespace.
+- The certificate covers `*.<cluster>.<zone>`, one label deep: name hosts
+  `<something>.<cluster>.<zone>`.
+- Those names resolve from a machine on the VPN and, through CoreDNS, from
+  pods. An app can be an OIDC issuer that the browser and the pods both
+  reach at the same HTTPS URL.
+- Sandbox names share that space. `up` refuses a sandbox whose routes claim
+  a hostname another namespace's route already holds, so pick hostnames
+  that are not likely sandbox names.
+
+`k8scmdr cluster env NAME` prints the `KUBECONFIG`, `AWS_PROFILE` and
+`AWS_REGION` for working on a cluster by hand. The EKS cluster, and its
+kubectl context, is `k8scmdr-<name>`.
+
 ## Without the VPN
 
 `cluster connect` reaches a cluster's sandboxes and registry through
