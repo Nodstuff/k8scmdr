@@ -198,3 +198,17 @@ func TestPlatformChartWithEnvoy(t *testing.T) {
 		t.Error("an Envoy cluster renders Portus objects")
 	}
 }
+
+// Portus caps request bodies at 10 MiB unless told otherwise, which a
+// registry push of any real image layer exceeds; Envoy has no such cap.
+func TestRegistryRouteTakesLargeLayersOnPortus(t *testing.T) {
+	o := Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: portus}
+	out := render(t, o)
+	if !strings.Contains(out, "kind: RequestBodySizeLimitPolicy") || !strings.Contains(out, "maxBytes: 107374182400") {
+		t.Fatalf("no body-size policy for the registry on Portus:\n%s", out)
+	}
+	o.Gateway = GatewayFor(&v1alpha1.Cluster{}, v1alpha1.GatewayEnvoy)
+	if strings.Contains(render(t, o), "RequestBodySizeLimitPolicy") {
+		t.Fatal("a Portus policy rendered for Envoy")
+	}
+}

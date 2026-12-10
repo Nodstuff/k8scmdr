@@ -99,4 +99,17 @@ spec:
           port: 5000
       # Layer uploads can take minutes; Envoy's default is 15s.
       timeouts: { request: 0s }
+{{- if not $envoy }}
+---
+# Portus refuses request bodies over 10 MiB by default, and an image layer
+# is often far bigger: a push would fail with 413.
+apiVersion: portus-gateway.dev/v1beta1
+kind: RequestBodySizeLimitPolicy
+metadata:
+  name: registry
+  namespace: {{ .Release.Namespace }}
+spec:
+  targetRef: { group: gateway.networking.k8s.io, kind: HTTPRoute, name: registry }
+  maxBytes: {{ int64 .Values.gateway.registryMaxBytes }}
+{{- end }}
 {{- end }}
