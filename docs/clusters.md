@@ -312,7 +312,8 @@ spec:
 - **The ledger's network:** k8scmdr owns a NetworkPolicy, `k8scmdr-ledger`
   in `portus-system`. It admits the data planes (from any namespace) and
   Portus's own pods on both ports. Pods in `ledgerClients` get the HTTP port,
-  which serves usage reads (some without a token) and key administration.
+  which serves usage reads and key administration. Both need the admin
+  token; only `/metrics` is open.
   Don't add policies to `portus-system` yourself: one that misses a data
   plane stops metering, and the only sign is a warning in the data plane's
   log.

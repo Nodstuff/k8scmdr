@@ -1,8 +1,8 @@
 {{- with .Values.gateway.aiGateway }}
 {{- if .enabled }}
-# Portus's ledger serves usage and key administration on its HTTP port, some
-# of it without a token, and takes usage from the data planes on its mTLS
-# gRPC port. Only those may reach it: the data planes, wherever their
+# Portus's ledger serves usage and key administration on its HTTP port,
+# behind its admin token (its /metrics is open), and takes usage from the
+# data planes on its mTLS gRPC port. Only those may reach it: the data planes, wherever their
 # Gateway is; Portus's own pods; and the namespaces the cluster lists in
 # spec.gateway.portus.aiGateway.ledgerClients. Tenants write no policy in
 # portus-system.
