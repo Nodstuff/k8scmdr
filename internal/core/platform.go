@@ -43,5 +43,5 @@ func needsGateway(ctx context.Context, e *Env) error {
 	if err != nil || impl != "" {
 		return err
 	}
-	return fmt.Errorf("spec.core.auth serves Dex through the gateway, and the cluster has none yet: set spec.gateway.implementation (%s or %s)", v1alpha1.GatewayPortus, v1alpha1.GatewayEnvoy)
+	return fmt.Errorf("spec.core.dex serves Dex through the gateway, and the cluster has none yet: set spec.gateway.implementation (%s or %s)", v1alpha1.GatewayPortus, v1alpha1.GatewayEnvoy)
 }

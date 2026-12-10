@@ -34,12 +34,12 @@ spec:
   #   api: { version: v1.7.0, channel: experimental }
   #
   # core: shared servers sandboxes take tenants on, for Projects that wire
-  # them. None unless listed. auth (Dex) is served through the gateway, so
+  # them. None unless listed. dex is served through the gateway, so
   # it needs gateway.implementation set.
   # core:
   #   postgres: { storage: 50Gi }
   #   nats: { storage: 20Gi }
-  #   auth: {}
+  #   dex: {}
   limits:
     maxSandboxes: 20
     perSandbox: { cpu: "4", memory: 8Gi }

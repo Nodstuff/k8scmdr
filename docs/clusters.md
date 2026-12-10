@@ -164,7 +164,7 @@ spec:
 - **Portus:** k8scmdr server-side applies the Gateway API CRDs first
   (pinned: v1.7.0 experimental, which Portus 0.5.0 is tested against).
 - **Envoy:** its chart's own CRDs, unless `api` is set.
-- `core.auth` serves Dex through the gateway, so a cluster listing it needs
+- `core.dex` serves Dex through the gateway, so a cluster listing it needs
   `gateway.implementation`.
 - Sandbox names resolve to a Service named `k8scmdr-gateway`, from the VPN,
   pods and `connect` alike: Envoy's own (EnvoyProxy fixes its name), or for
