@@ -47,6 +47,7 @@ variable "node_groups" {
     min            = number
     max            = number
     spot           = bool
+    zones          = number
   }))
 }
 

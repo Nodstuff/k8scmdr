@@ -129,9 +129,10 @@ module "eks" {
       # to the newest release on every apply, which replaces every node.
       use_latest_ami_release_version = false
 
-      # One AZ: core services and the registry keep their data on EBS
-      # volumes, which cannot follow a pod to another zone.
-      subnet_ids     = [module.vpc.private_subnets[0]]
+      # One AZ unless spec says two: core services and the registry keep
+      # their data on EBS volumes, which cannot follow a pod to another
+      # zone, so with two each zone needs a node (min >= 2).
+      subnet_ids     = slice(module.vpc.private_subnets, 0, ng.zones)
       instance_types = ng.instance_types
       capacity_type  = ng.spot ? "SPOT" : "ON_DEMAND"
       min_size       = ng.min

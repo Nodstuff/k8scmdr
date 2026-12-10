@@ -178,6 +178,17 @@ spec:
                           type: string
                         spot:
                           type: boolean
+                        zones:
+                          default: 1
+                          description: |-
+                            Zones is how many availability zones the group's nodes spread
+                            across: 1 (the default) or 2. Two lets work survive losing a node or
+                            a zone, for testing failover. Volumes stay in the zone they were
+                            made in, so each zone must keep a node: 2 needs min of at least 2.
+                          format: int32
+                          maximum: 2
+                          minimum: 1
+                          type: integer
                       required:
                       - instanceTypes
                       - name
@@ -185,6 +196,10 @@ spec:
                       x-kubernetes-validations:
                       - message: min must not exceed max
                         rule: self.min <= self.max
+                      - message: 'zones: 2 needs min of at least 2, so each zone keeps
+                          a node for its volumes'
+                        rule: '!has(self.zones) || self.zones < 2 || (has(self.min)
+                          && self.min >= 2)'
                     minItems: 1
                     type: array
                     x-kubernetes-list-map-keys:

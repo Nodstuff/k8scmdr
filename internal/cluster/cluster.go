@@ -367,6 +367,7 @@ func Vars(c *v1alpha1.Cluster) map[string]any {
 			"min":            g.Min,
 			"max":            g.Max,
 			"spot":           g.Spot,
+			"zones":          max(g.Zones, 1),
 		})
 	}
 	var allow []string

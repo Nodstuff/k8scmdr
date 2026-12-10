@@ -80,6 +80,22 @@ minutes in the middle (measured on 1.35 → 1.36 and 1.36 → 1.37). More
 nodes spread the platform's pods, so less moves at once, but the VPN server
 and the gateway run one replica each and still restart once.
 
+### Testing failover
+
+A node group's nodes sit in one availability zone by default, because
+volumes cannot follow a pod to another zone. To test what happens when a
+node or a zone goes away, spread a group across two:
+
+```yaml
+nodeGroups:
+  - { name: general, instanceTypes: [m8g.xlarge], min: 2, max: 4, zones: 2 }
+```
+
+`zones: 2` needs `min: 2` or more, so each zone keeps a node for the volumes
+made there. Give your workloads a required pod anti-affinity or a topology
+spread across `topology.kubernetes.io/zone`; a preferred one lets every
+replica land on one node.
+
 ### Teardown
 
 `cluster down` takes things apart in the order that leaves nothing behind:

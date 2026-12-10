@@ -54,6 +54,7 @@ type NetworkSpec struct {
 // NodeGroup is one EKS managed node group. Instance types must be Graviton.
 //
 // +kubebuilder:validation:XValidation:rule="self.min <= self.max",message="min must not exceed max"
+// +kubebuilder:validation:XValidation:rule="!has(self.zones) || self.zones < 2 || (has(self.min) && self.min >= 2)",message="zones: 2 needs min of at least 2, so each zone keeps a node for its volumes"
 type NodeGroup struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Name string `json:"name"`
@@ -71,6 +72,15 @@ type NodeGroup struct {
 	Max int32 `json:"max,omitempty"`
 	// +optional
 	Spot bool `json:"spot,omitempty"`
+	// Zones is how many availability zones the group's nodes spread
+	// across: 1 (the default) or 2. Two lets work survive losing a node or
+	// a zone, for testing failover. Volumes stay in the zone they were
+	// made in, so each zone must keep a node: 2 needs min of at least 2.
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2
+	// +optional
+	Zones int32 `json:"zones,omitempty"`
 }
 
 // EKSSpec describes an EKS cluster k8scmdr creates.

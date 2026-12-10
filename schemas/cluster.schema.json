@@ -208,6 +208,14 @@
                   },
                   "spot": {
                     "type": "boolean"
+                  },
+                  "zones": {
+                    "default": 1,
+                    "description": "Zones is how many availability zones the group's nodes spread\nacross: 1 (the default) or 2. Two lets work survive losing a node or\na zone, for testing failover. Volumes stay in the zone they were\nmade in, so each zone must keep a node: 2 needs min of at least 2.",
+                    "format": "int32",
+                    "maximum": 2,
+                    "minimum": 1,
+                    "type": "integer"
                   }
                 },
                 "required": [
@@ -219,6 +227,10 @@
                   {
                     "message": "min must not exceed max",
                     "rule": "self.min \u003c= self.max"
+                  },
+                  {
+                    "message": "zones: 2 needs min of at least 2, so each zone keeps a node for its volumes",
+                    "rule": "!has(self.zones) || self.zones \u003c 2 || (has(self.min) \u0026\u0026 self.min \u003e= 2)"
                   }
                 ]
               },

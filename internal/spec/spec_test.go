@@ -101,6 +101,8 @@ func TestInvalid(t *testing.T) {
 		{"reserved tag", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2, tags: {k8scmdr.dev/cluster: x}}, eks: {version: '1.35', nodeGroups: [{name: g, instanceTypes: [m8g.large]}]}, dns: {zone: sbx.example.com}}\n", "set by k8scmdr"},
 		{"bad account", clusterHead + "spec: {provider: eks, aws: {accountId: '42', region: us-west-2}, eks: {version: '1.35', nodeGroups: [{name: g, instanceTypes: [m8g.large]}]}, dns: {zone: sbx.example.com}}\n", "accountId"},
 		{"min above max", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.35', nodeGroups: [{name: g, instanceTypes: [m8g.large], min: 5, max: 2}]}, dns: {zone: sbx.example.com}}\n", "min must not exceed max"},
+		{"two zones, one node", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.37', nodeGroups: [{name: g, instanceTypes: [m8g.large], zones: 2}]}, dns: {zone: sbx.example.com}}\n", "zones: 2 needs min of at least 2"},
+		{"three zones", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.37', nodeGroups: [{name: g, instanceTypes: [m8g.large], min: 3, zones: 3}]}, dns: {zone: sbx.example.com}}\n", "zones"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,5 +114,17 @@ func TestInvalid(t *testing.T) {
 				t.Fatalf("want an error containing %q, got:\n%v", tc.want, err)
 			}
 		})
+	}
+}
+
+func TestTwoZonesWithTwoNodes(t *testing.T) {
+	const clusterHead = "apiVersion: k8scmdr.dev/v1alpha1\nkind: Cluster\nmetadata: {name: c1}\n"
+	docs, err := Parse(strings.NewReader(clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.37', nodeGroups: [{name: g, instanceTypes: [m8g.large], min: 2, max: 4, zones: 2}, {name: h, instanceTypes: [m8g.large]}]}, dns: {zone: sbx.example.com}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ngs := docs[0].Object.(*v1alpha1.Cluster).Spec.EKS.NodeGroups
+	if ngs[0].Zones != 2 || ngs[1].Zones != 1 {
+		t.Fatalf("zones = %d, %d; want 2 and the default 1", ngs[0].Zones, ngs[1].Zones)
 	}
 }
