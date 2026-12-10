@@ -401,11 +401,11 @@ func helmError(kind, name, otherNS string) error {
 }
 
 func TestExplainConflict(t *testing.T) {
-	err := explainConflict(helmError("ClusterRole", "agentkit-signer", "sbx-a"), "b")
+	err := explainConflict(helmError("ClusterRole", "myapp-signer", "sbx-a"), "b")
 	if err == nil {
 		t.Fatal("not recognised")
 	}
-	for _, want := range []string{`ClusterRole "agentkit-signer"`, "sandbox a (namespace sbx-a)", "sandbox b cannot install it", "{{ .Release.Namespace }}", "Nothing was installed"} {
+	for _, want := range []string{`ClusterRole "myapp-signer"`, "sandbox a (namespace sbx-a)", "sandbox b cannot install it", "{{ .Release.Namespace }}", "Nothing was installed"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("message lacks %q:\n%s", want, err)
 		}
@@ -414,8 +414,8 @@ func TestExplainConflict(t *testing.T) {
 		t.Errorf("Helm's own wording should not leak through:\n%s", err)
 	}
 
-	err = explainConflict(helmError("ClusterTrustBundle", "x", "agentkit"), "b")
-	if err == nil || !strings.Contains(err.Error(), "a release in namespace agentkit") {
+	err = explainConflict(helmError("ClusterTrustBundle", "x", "apps"), "b")
+	if err == nil || !strings.Contains(err.Error(), "a release in namespace apps") {
 		t.Errorf("a release outside k8scmdr: %v", err)
 	}
 

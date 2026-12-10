@@ -149,7 +149,7 @@ type ProjectSpec struct {
 	// release, so uninstall removes them; the chart must name each one per
 	// sandbox (for example with {{ .Release.Namespace }}), or a second
 	// sandbox of the Project cannot install. A name may use * and ? to match
-	// such per-sandbox names, as in agentkit-*.
+	// such per-sandbox names, as in myapp-*.
 	// +optional
 	ClusterScoped []ObjectSelector `json:"clusterScoped,omitempty"`
 }
