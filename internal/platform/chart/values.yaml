@@ -33,3 +33,8 @@ vpn:
   sourceRanges: []
   # AWS tags for the load balancer, as k=v,k=v.
   tags: ""
+# operators: stores for the operators k8scmdr installs (see internal/platform).
+operators:
+  externalSecrets:
+    enabled: false
+    region: ""

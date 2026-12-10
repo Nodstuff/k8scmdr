@@ -180,10 +180,15 @@ type ClusterSpec struct {
 	// +optional
 	Core map[string]ClusterCore `json:"core,omitempty"`
 
-	// Addons are cluster-level add-ons, such as external-secrets.
+	// Addons is reserved and not used; see operators.
 	// +optional
 	// +listType=set
 	Addons []string `json:"addons,omitempty"`
+
+	// Operators installs opt-in operators for projects that bring their own
+	// custom resources: CloudNativePG, external-secrets. Default: none.
+	// +optional
+	Operators *OperatorsSpec `json:"operators,omitempty"`
 
 	// +optional
 	Limits *SandboxLimits `json:"limits,omitempty"`
@@ -193,6 +198,31 @@ type ClusterSpec struct {
 	// it on.
 	// +optional
 	VPN *VPNSpec `json:"vpn,omitempty"`
+}
+
+// OperatorsSpec lists the operators a cluster runs. Each is off until its
+// field is set, even to {}.
+type OperatorsSpec struct {
+	// CloudNativePG runs the CloudNativePG operator in cnpg-system, so a
+	// project can have its own Postgres clusters (replicas, failover).
+	// +optional
+	CloudNativePG *OperatorSpec `json:"cloudnativePG,omitempty"`
+
+	// ExternalSecrets runs external-secrets in external-secrets, with a
+	// ClusterSecretStore named aws-secrets-manager and one named
+	// aws-parameter-store. Their AWS access is limited to secrets named
+	// k8scmdr/<cluster>/* and parameters named /k8scmdr/<cluster>/*.
+	// +optional
+	ExternalSecrets *OperatorSpec `json:"externalSecrets,omitempty"`
+}
+
+// OperatorSpec configures one operator.
+type OperatorSpec struct {
+	// Version of the operator's Helm chart. Empty: the version this k8scmdr
+	// pins.
+	// +kubebuilder:validation:Pattern=`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	// +optional
+	Version string `json:"version,omitempty"`
 }
 
 // VPNSpec configures the cluster's WireGuard server. It listens on one UDP

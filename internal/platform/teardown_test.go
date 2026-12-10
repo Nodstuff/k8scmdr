@@ -36,7 +36,7 @@ func TestTeardownKeepsTheVPNUntilLast(t *testing.T) {
 		return false, nil, nil
 	})
 	in := &Installer{Timeout: 2 * time.Second}
-	if err := in.teardown(context.Background(), k); err != nil {
+	if err := in.teardown(context.Background(), k, operatorClients{disc: k.Discovery(), dyn: newDynamic()}); err != nil {
 		t.Fatal(err)
 	}
 	last := order[len(order)-1]

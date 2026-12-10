@@ -183,3 +183,37 @@ module "cert_manager_pod_identity" {
     }
   }
 }
+
+# spec.operators.externalSecrets: external-secrets reads this cluster's
+# secrets and parameters, and nothing else in the account, through EKS Pod
+# Identity (no keys, no OIDC provider). Only names k8scmdr/<cluster>/… are
+# readable. The stores in the cluster name no credentials, so the AWS SDK's
+# default chain finds the association's.
+module "external_secrets_pod_identity" {
+  source  = "terraform-aws-modules/eks-pod-identity/aws"
+  version = "~> 2.0"
+  count   = var.external_secrets ? 1 : 0
+
+  name = "${local.aws_name}-external-secrets"
+
+  policy_statements = [
+    {
+      sid       = "ReadClusterSecrets"
+      actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:ListSecretVersionIds"]
+      resources = ["arn:aws:secretsmanager:${var.region}:${var.account_id}:secret:k8scmdr/${var.name}/*"]
+    },
+    {
+      sid       = "ReadClusterParameters"
+      actions   = ["ssm:GetParameter", "ssm:GetParameters"]
+      resources = ["arn:aws:ssm:${var.region}:${var.account_id}:parameter/k8scmdr/${var.name}/*"]
+    },
+  ]
+
+  associations = {
+    external-secrets = {
+      cluster_name    = module.eks.cluster_name
+      namespace       = "external-secrets"
+      service_account = "external-secrets"
+    }
+  }
+}

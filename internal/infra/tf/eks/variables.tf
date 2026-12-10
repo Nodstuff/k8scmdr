@@ -82,6 +82,12 @@ variable "endpoint_public_access" {
   default     = true
 }
 
+variable "external_secrets" {
+  description = "spec.operators.externalSecrets: create the IAM role and Pod Identity association external-secrets uses to read k8scmdr/<name>/* in Secrets Manager and Parameter Store."
+  type        = bool
+  default     = false
+}
+
 variable "access_roles" {
   description = "IAM role ARNs, besides the creator's, that reach the cluster's API (spec.access.roles)."
   type        = list(string)
