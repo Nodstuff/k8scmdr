@@ -78,6 +78,10 @@
                 ],
                 "type": "object"
               },
+              "match": {
+                "description": "Match is, for a kustomize Project, the image the build replaces: every\nimage: in the rendered workloads whose repository (the reference\nwithout its tag or digest) equals Match is set to the pushed image.\nEmpty matches a repository equal to Name or ending in /Name. Helm\ncharts use repositoryKey and tagKey instead.",
+                "type": "string"
+              },
               "name": {
                 "description": "Name identifies the image. With a Project, it must match a Project image.",
                 "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",

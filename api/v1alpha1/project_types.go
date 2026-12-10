@@ -82,14 +82,40 @@ type Addon struct {
 	Wiring `json:",inline"`
 }
 
-// ProjectSpec is a saved, shareable recipe for deploying one app.
+// KustomizeRef points at one kustomization.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.source.oci)",message="a kustomization can't come from oci; use path or git"
+type KustomizeRef struct {
+	// Source is where the app's files come from. A git source checks out the
+	// whole repository, because a kustomization may use bases and components
+	// outside its own directory.
+	Source ChartSource `json:"source"`
+
+	// Path is the kustomization directory (the one with kustomization.yaml),
+	// relative to the source root. Empty means the root.
+	// +optional
+	Path string `json:"path,omitempty"`
+}
+
+// ProjectSpec is a saved, shareable recipe for deploying one app. Set exactly
+// one of chart and kustomize. A kustomize Project is still installed as a Helm
+// release, but it has no Helm values: wiring values and enable, and
+// valuesFiles, are not allowed; secrets and drop work as for a chart.
+//
+// +kubebuilder:validation:XValidation:rule="has(self.chart) != has(self.kustomize)",message="set exactly one of chart and kustomize"
+// +kubebuilder:validation:XValidation:rule="!has(self.kustomize) || !has(self.valuesFiles)",message="valuesFiles can't be used with kustomize: kustomize Projects have no Helm values"
 type ProjectSpec struct {
-	// Chart is the app's chart and its base values.
-	Chart ChartRef `json:"chart"`
+	// Chart is the app's Helm chart and its base values.
+	// +optional
+	Chart *ChartRef `json:"chart,omitempty"`
+
+	// Kustomize is the app's kustomization, instead of a chart.
+	// +optional
+	Kustomize *KustomizeRef `json:"kustomize,omitempty"`
 
 	// ValuesFiles are layered after chart.valuesFiles, relative to this
 	// Project's directory in its catalogue. This is where a sandbox profile
-	// lives without touching the app's repo.
+	// lives without touching the app's repo. Helm charts only.
 	// +optional
 	ValuesFiles []string `json:"valuesFiles,omitempty"`
 

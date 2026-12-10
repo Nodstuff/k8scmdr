@@ -17,6 +17,7 @@ import (
 	"helm.sh/helm/v4/pkg/action"
 	chartapi "helm.sh/helm/v4/pkg/chart"
 	"helm.sh/helm/v4/pkg/chart/loader"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/cli"
 	"helm.sh/helm/v4/pkg/downloader"
 	"helm.sh/helm/v4/pkg/getter"
@@ -43,6 +44,10 @@ type Chart struct {
 	Root string
 	// Revision is the git commit or OCI version, for the record.
 	Revision string
+	// Kustomize is the kustomization directory when the Project uses one. The
+	// Chart is then an empty, templateless chart that only carries the
+	// release's name; the manifests come from a post-renderer.
+	Kustomize string
 }
 
 func (f *Fetcher) log() io.Writer {
@@ -93,6 +98,55 @@ func (f *Fetcher) Chart(ctx context.Context, ref v1alpha1.ChartRef, base string)
 	}
 	out.Chart = ch
 	return &out, nil
+}
+
+// Kustomization fetches ref's source and returns it as a Chart with no
+// templates, whose Kustomize field is the kustomization directory. A git
+// source is checked out whole: a kustomization may use bases and components
+// from anywhere in the repo (../../base), and finding them all would mean
+// parsing every kustomization.yaml on the way.
+func (f *Fetcher) Kustomization(ctx context.Context, name string, ref v1alpha1.KustomizeRef, base string) (*Chart, error) {
+	src := ref.Source
+	out := &Chart{}
+	switch {
+	case src.Path != "":
+		root, err := resolvePath(src.Path, base)
+		if err != nil {
+			return nil, err
+		}
+		out.Root, out.Revision = root, gitRevision(ctx, root)
+	case src.Git != nil:
+		root, commit, err := f.git(ctx, src.Git.URL, src.Git.Ref)
+		if err != nil {
+			return nil, err
+		}
+		out.Root, out.Revision = root, commit
+	case src.OCI != nil:
+		return nil, errors.New("a kustomization can't come from oci; use a path or git source")
+	default:
+		return nil, errors.New("kustomize source sets none of path and git")
+	}
+	dir := filepath.Join(out.Root, ref.Path)
+	if rel, err := filepath.Rel(out.Root, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("kustomize path %q is outside its source", ref.Path)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "kustomization.yaml")); err != nil {
+		var alt bool
+		for _, n := range []string{"kustomization.yml", "Kustomization"} {
+			if _, err := os.Stat(filepath.Join(dir, n)); err == nil {
+				alt = true
+			}
+		}
+		if !alt {
+			return nil, fmt.Errorf("no kustomization.yaml in %s", dir)
+		}
+	}
+	out.Kustomize = dir
+	out.Chart = &chartv2.Chart{Metadata: &chartv2.Metadata{
+		APIVersion: "v2", Name: name, Version: "0.0.0", Type: "application",
+		Description: "kustomization " + dir + ", installed through Helm by k8scmdr",
+	}}
+	return out, nil
 }
 
 func resolvePath(p, base string) (string, error) {
@@ -267,6 +321,12 @@ func hash(s string) string {
 
 // Describe is the chart's name and version.
 func (c *Chart) Describe() string {
+	if c.Kustomize != "" {
+		if rel, err := filepath.Rel(c.Root, c.Kustomize); err == nil && rel != "." {
+			return "kustomize " + rel
+		}
+		return "kustomize ."
+	}
 	ac, err := chartapi.NewAccessor(c.Chart)
 	if err != nil {
 		return "?"

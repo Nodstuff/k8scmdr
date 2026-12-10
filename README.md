@@ -33,8 +33,8 @@ $ k8scmdr up --project myapp --source . --name pr-1234 --ttl 4h
   wildcard Let's Encrypt certificates, an in-cluster registry and a reaper
   that deletes expired sandboxes.
 - **Any chart, no changes to it.** A *Project* in a catalogue repo describes
-  how to run an app as a sandbox: its chart, values, images and optional
-  add-ons. k8scmdr checks the rendered chart can live in one namespace
+  how to run an app as a sandbox: its chart (or a kustomization), values,
+  images and optional add-ons. k8scmdr checks the rendered chart can live in one namespace
   before installing anything.
 - **Your branch, built and deployed.** Images build from your checkout for
   linux/arm64 with ko, Docker or Apple's `container`, and push to the
@@ -169,7 +169,8 @@ k8scmdr cluster down dev     # everything Terraform made; keep the VPN up while 
 ## Deploying your own app
 
 Write a Project for it in your catalogue: the chart (from git, an OCI
-registry or a local directory), the values that make it a good sandbox, the images to build from a
+registry or a local directory; or a kustomization, from git or a local
+directory), the values that make it a good sandbox, the images to build from a
 checkout, and any add-ons. Then:
 
 ```sh

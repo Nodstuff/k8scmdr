@@ -158,6 +158,12 @@ func parseOne(kinds map[string]*kindSchema, index int, raw []byte) (Document, er
 		derr.Errs = append(derr.Errs, err.Error())
 		return Document{}, derr
 	}
+	if p, ok := typed.(*v1alpha1.Project); ok {
+		if errs := ValidateProject(p); len(errs) > 0 {
+			derr.Errs = append(derr.Errs, errs...)
+			return Document{}, derr
+		}
+	}
 	return Document{Index: index, Kind: kind, Name: derr.Name, Object: typed}, nil
 }
 

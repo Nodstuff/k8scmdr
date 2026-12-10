@@ -304,6 +304,9 @@ func merged(def, b v1alpha1.ImageBuild) v1alpha1.ImageBuild {
 	if len(b.Prepare) > 0 {
 		out.Prepare = b.Prepare
 	}
+	if b.Match != "" {
+		out.Match = b.Match
+	}
 	return out
 }
 

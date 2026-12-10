@@ -65,10 +65,8 @@ func Render(ctx context.Context, p *Plan) (*Rendered, error) {
 	i.Namespace = p.Namespace
 	i.Replace = true
 	i.IncludeCRDs = false
-	drop := &dropper{rules: p.Drop}
-	if len(p.Drop) > 0 {
-		i.PostRenderer = drop
-	}
+	pr, drop := p.postRenderer()
+	i.PostRenderer = pr
 	ri, err := i.RunWithContext(ctx, p.Chart.Chart, p.Values)
 	if err != nil {
 		return nil, fmt.Errorf("rendering %s: %w", p.Release, err)
@@ -95,9 +93,11 @@ func Render(ctx context.Context, p *Plan) (*Rendered, error) {
 		out.Objects = append(out.Objects, hs...)
 	}
 	out.Manifest = b.String()
-	out.Dropped = drop.dropped
+	if drop != nil {
+		out.Dropped = drop.dropped
+	}
 	for _, r := range p.Drop {
-		if !slices.ContainsFunc(drop.dropped, func(o Object) bool { return o.Kind == r.Kind && (r.Name == "" || r.Name == o.Name) }) {
+		if !slices.ContainsFunc(out.Dropped, func(o Object) bool { return o.Kind == r.Kind && (r.Name == "" || r.Name == o.Name) }) {
 			out.UnusedDrops = append(out.UnusedDrops, r)
 		}
 	}
@@ -217,8 +217,29 @@ func (d *dropper) Run(in *bytes.Buffer) (*bytes.Buffer, error) {
 // PostRenderer applies the plan's drop rules at install time, or is nil
 // when there are none.
 func (p *Plan) PostRenderer() postrenderer.PostRenderer {
-	if len(p.Drop) == 0 {
-		return nil
+	pr, _ := p.postRenderer()
+	return pr
+}
+
+// postRenderer builds a fresh post-renderer for one install or render: the
+// kustomize build, for a kustomize Project, then the drop rules. It also
+// returns the dropper, which records what it removed; nil when there are no
+// drop rules.
+func (p *Plan) postRenderer() (postrenderer.PostRenderer, *dropper) {
+	var steps chain
+	if p.Chart != nil && p.Chart.Kustomize != "" {
+		steps = append(steps, &kustomizer{dir: p.Chart.Kustomize, images: p.Images})
 	}
-	return &dropper{rules: p.Drop}
+	var drop *dropper
+	if len(p.Drop) > 0 {
+		drop = &dropper{rules: p.Drop}
+		steps = append(steps, drop)
+	}
+	switch len(steps) {
+	case 0:
+		return nil, nil
+	case 1:
+		return steps[0], drop
+	}
+	return steps, drop
 }

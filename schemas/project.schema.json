@@ -37,7 +37,7 @@
     },
     "spec": {
       "additionalProperties": false,
-      "description": "ProjectSpec is a saved, shareable recipe for deploying one app.",
+      "description": "ProjectSpec is a saved, shareable recipe for deploying one app. Set exactly\none of chart and kustomize. A kustomize Project is still installed as a Helm\nrelease, but it has no Helm values: wiring values and enable, and\nvaluesFiles, are not allowed; secrets and drop work as for a chart.",
       "properties": {
         "addons": {
           "additionalProperties": {
@@ -166,7 +166,7 @@
         },
         "chart": {
           "additionalProperties": false,
-          "description": "Chart is the app's chart and its base values.",
+          "description": "Chart is the app's Helm chart and its base values.",
           "properties": {
             "enable": {
               "description": "Enable turns on boolean \u003cname\u003e.enabled toggles that already exist in the\nchart's values.yaml. It is the only way a Sandbox changes chart values.",
@@ -460,6 +460,10 @@
                 ],
                 "type": "object"
               },
+              "match": {
+                "description": "Match is, for a kustomize Project, the image the build replaces: every\nimage: in the rendered workloads whose repository (the reference\nwithout its tag or digest) equals Match is set to the pushed image.\nEmpty matches a repository equal to Name or ending in /Name. Helm\ncharts use repositoryKey and tagKey instead.",
+                "type": "string"
+              },
               "name": {
                 "description": "Name identifies the image. With a Project, it must match a Project image.",
                 "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
@@ -492,18 +496,101 @@
           ],
           "x-kubernetes-list-type": "map"
         },
+        "kustomize": {
+          "additionalProperties": false,
+          "description": "Kustomize is the app's kustomization, instead of a chart.",
+          "properties": {
+            "path": {
+              "description": "Path is the kustomization directory (the one with kustomization.yaml),\nrelative to the source root. Empty means the root.",
+              "type": "string"
+            },
+            "source": {
+              "additionalProperties": false,
+              "description": "Source is where the app's files come from. A git source checks out the\nwhole repository, because a kustomization may use bases and components\noutside its own directory.",
+              "properties": {
+                "git": {
+                  "additionalProperties": false,
+                  "description": "Git is a remote git repository.",
+                  "properties": {
+                    "ref": {
+                      "default": "main",
+                      "description": "Ref is a branch, tag or commit.",
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "URL of the repository.",
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "oci": {
+                  "additionalProperties": false,
+                  "description": "OCI is a chart in an OCI registry, such as oci://ghcr.io/org/charts/app.",
+                  "properties": {
+                    "ref": {
+                      "description": "Ref is the chart reference, starting with oci://.",
+                      "pattern": "^oci://",
+                      "type": "string"
+                    },
+                    "version": {
+                      "description": "Version of the chart. Empty means the latest.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ref"
+                  ],
+                  "type": "object"
+                },
+                "path": {
+                  "description": "Path is a local directory, such as a checkout of the app's repo.",
+                  "type": "string"
+                }
+              },
+              "type": "object",
+              "x-kubernetes-validations": [
+                {
+                  "message": "set exactly one of path, git and oci",
+                  "rule": "[has(self.path), has(self.git), has(self.oci)].filter(x, x).size() == 1"
+                }
+              ]
+            }
+          },
+          "required": [
+            "source"
+          ],
+          "type": "object",
+          "x-kubernetes-validations": [
+            {
+              "message": "a kustomization can't come from oci; use path or git",
+              "rule": "!has(self.source.oci)"
+            }
+          ]
+        },
         "valuesFiles": {
-          "description": "ValuesFiles are layered after chart.valuesFiles, relative to this\nProject's directory in its catalogue. This is where a sandbox profile\nlives without touching the app's repo.",
+          "description": "ValuesFiles are layered after chart.valuesFiles, relative to this\nProject's directory in its catalogue. This is where a sandbox profile\nlives without touching the app's repo. Helm charts only.",
           "items": {
             "type": "string"
           },
           "type": "array"
         }
       },
-      "required": [
-        "chart"
-      ],
-      "type": "object"
+      "type": "object",
+      "x-kubernetes-validations": [
+        {
+          "message": "set exactly one of chart and kustomize",
+          "rule": "has(self.chart) != has(self.kustomize)"
+        },
+        {
+          "message": "valuesFiles can't be used with kustomize: kustomize Projects have no Helm values",
+          "rule": "!has(self.kustomize) || !has(self.valuesFiles)"
+        }
+      ]
     }
   },
   "required": [

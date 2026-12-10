@@ -84,6 +84,53 @@ Two escape hatches, for charts that cannot be configured into shape:
 `secrets` (Secrets with fixed names the chart expects, created before
 install) and `drop` (rendered objects to remove). Prefer values.
 
+## kustomize Projects
+
+An app that deploys with kustomize needs no chart. Set `spec.kustomize`
+instead of `spec.chart`; exactly one of the two is allowed.
+
+```yaml
+apiVersion: k8scmdr.dev/v1alpha1
+kind: Project
+metadata:
+  name: myapp
+spec:
+  kustomize:
+    source:
+      git: { url: https://example.com/org/myapp, ref: main }   # or a local path; not oci
+    path: deploy/overlays/sandbox        # the directory with kustomization.yaml
+  images:
+    - name: myapp
+      match: example.com/org/myapp       # the image: to replace, without its tag
+  always:
+    secrets:
+      db: { password: '{{ random "db" }}' }
+    drop:
+      - { kind: Service, name: debug }
+```
+
+How it works:
+
+- k8scmdr still installs a Helm release, so `up`, `down`, `status`, the
+  reaper and `render` work as for a chart. The release has no templates. A
+  Helm post-renderer builds the kustomization and returns that as the
+  manifests, and `drop` rules run on it afterwards.
+- `render` builds the same way and runs the same checks: cluster-scoped
+  kinds and objects in other namespaces fail. Do not set `namespace:` in the
+  kustomization; the sandbox's namespace is used for everything without one.
+- A git source is checked out whole, because a kustomization may use bases and
+  components from outside its own directory (`../../base`).
+- Built images replace the `image:` of every container and init container in
+  Deployments, StatefulSets, DaemonSets, Jobs, CronJobs and Pods whose
+  repository (the image without its tag or digest) equals `match`. Without
+  `match`, a repository equal to the image's `name`, or ending in `/name`,
+  matches. It is the same as a kustomize `images:` override.
+- There are no Helm values. `valuesFiles`, and `values` and `enable` in
+  `always`, a shared service's wiring or an add-on, are rejected with a
+  message naming the field. `secrets` and `drop` work. To give the app a
+  tenant's details, put them in a Secret with `secrets` and read that
+  Secret from the kustomization.
+
 ## Shared services and tenants
 
 `spec.core` on a Cluster lists shared services it runs once, in
