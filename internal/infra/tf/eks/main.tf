@@ -97,9 +97,15 @@ module "eks" {
   }
 
   addons = {
-    coredns                = {}
-    kube-proxy             = {}
-    vpc-cni                = { before_compute = true }
+    coredns    = {}
+    kube-proxy = {}
+    # Enforce NetworkPolicy (the VPC CNI's node agent; EKS runs the
+    # controller). Off by default in EKS, which accepts every policy and
+    # silently ignores it, so a sandbox's isolation would be fiction.
+    vpc-cni = {
+      before_compute       = true
+      configuration_values = jsonencode({ enableNetworkPolicy = "true" })
+    }
     eks-pod-identity-agent = { before_compute = true }
 
     # Volumes for the platform (Zot) and core services. The default

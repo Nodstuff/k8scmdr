@@ -116,6 +116,11 @@ The platform also adds a block to the cluster's CoreDNS that answers every
 `*.<cluster>.<zone>` name with the gateway, so pods reach a sandbox, Dex or
 the registry by the same HTTPS name as a laptop on the VPN.
 
+NetworkPolicy is enforced: the VPC CNI add-on runs with
+`enableNetworkPolicy`. (EKS leaves it off by default, and then accepts every
+NetworkPolicy and ignores it.) The registry route takes request bodies up to
+100 GiB, so large image layers push through the gateway.
+
 ## Gateway
 
 A cluster runs at most one Gateway API implementation, and starts with none:
