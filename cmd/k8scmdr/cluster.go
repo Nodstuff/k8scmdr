@@ -42,7 +42,7 @@ func newCluster() *cobra.Command {
 		Use:   "cluster",
 		Short: "Create, list and destroy clusters that host sandboxes",
 	}
-	cmd.AddCommand(newClusterUp(), newClusterBootstrap(), newClusterDown(), newClusterLs(), newClusterKubeconfig(), newClusterConnect(), clusterGatewayCmd())
+	cmd.AddCommand(newClusterUp(), newClusterBootstrap(), newClusterDown(), newClusterLs(), newClusterKubeconfig(), newClusterEnv(), newClusterConnect(), clusterGatewayCmd())
 	return cmd
 }
 
@@ -167,6 +167,55 @@ func newClusterLs() *cobra.Command {
 			return w.Flush()
 		},
 	}
+}
+
+func newClusterEnv() *cobra.Command {
+	return &cobra.Command{
+		Use:   "env NAME",
+		Short: "Print the shell exports that point kubectl and the AWS CLI at a cluster",
+		Long: "Prints KUBECONFIG (through the VPN tunnel when it is up), AWS_PROFILE and\n" +
+			"AWS_REGION for the cluster, with its EKS name and hostnames as comments.\n" +
+			"Use it as: eval \"$(k8scmdr cluster env dev)\"",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load()
+			if err != nil {
+				return err
+			}
+			m, err := newManager(cmd.Context(), cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			c, err := m.Store.Get(cmd.Context(), args[0])
+			if err != nil {
+				return fmt.Errorf("cluster %s: %w", args[0], err)
+			}
+			if _, err := m.Kubeconfig(cmd.Context(), args[0]); err != nil {
+				return err
+			}
+			kc, err := kubeconfigPath(args[0])
+			if err != nil {
+				return err
+			}
+			w := cmd.OutOrStdout()
+			fmt.Fprintf(w, "export KUBECONFIG=%s\n", shellQuote(kc))
+			if cfg.AWSProfile != "" {
+				fmt.Fprintf(w, "export AWS_PROFILE=%s\n", shellQuote(cfg.AWSProfile))
+			}
+			if c.Spec.AWS != nil {
+				fmt.Fprintf(w, "export AWS_REGION=%s\n", shellQuote(c.Spec.AWS.Region))
+			}
+			fmt.Fprintf(w, "# EKS cluster and kubectl context: %s\n", cluster.AWSName(c.Name))
+			domain := c.Name + "." + c.Spec.DNS.Zone
+			fmt.Fprintf(w, "# sandboxes: https://<name>.%s  registry: registry.%s\n", domain, domain)
+			return nil
+		},
+	}
+}
+
+// shellQuote quotes s for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func newClusterKubeconfig() *cobra.Command {
