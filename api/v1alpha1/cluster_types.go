@@ -365,7 +365,16 @@ type PortusSpec struct {
 	// AIProvider and AIUsagePolicy objects. Off when absent.
 	// +optional
 	AIGateway *PortusAIGateway `json:"aiGateway,omitempty"`
+
+	// IDP turns on Portus's OIDC provider (portus-idp), which serves the
+	// IdentityProvider and OIDCClient objects. Needs Portus 0.7.0 or
+	// later. Off when absent.
+	// +optional
+	IDP *PortusIDP `json:"idp,omitempty"`
 }
+
+// PortusIDP is Portus's OIDC provider. Set it, even to {}, to turn it on.
+type PortusIDP struct{}
 
 // PortusAIGateway is Portus's AI gateway. Set it, even to {}, to turn it on.
 type PortusAIGateway struct {

@@ -245,6 +245,33 @@ func TestPortusAIGateway(t *testing.T) {
 	}
 }
 
+func TestPortusIDP(t *testing.T) {
+	portusWith := func(p *v1alpha1.PortusSpec) GatewayOptions {
+		return GatewayFor(&v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Gateway: &v1alpha1.GatewaySpec{Portus: p}}}, v1alpha1.GatewayPortus)
+	}
+	enabled := func(g GatewayOptions) any {
+		return g.component().Values["idp"].(map[string]any)["enabled"]
+	}
+	if g := GatewayFor(&v1alpha1.Cluster{}, v1alpha1.GatewayPortus); enabled(g) != false {
+		t.Error("off by default, and set so removing it turns it off")
+	}
+	for _, version := range []string{"0.7.0-rc.1", "0.7.0", "v0.8.2"} {
+		g := portusWith(&v1alpha1.PortusSpec{Version: version, IDP: &v1alpha1.PortusIDP{}})
+		if enabled(g) != true {
+			t.Errorf("%s: {} turns it on", version)
+		}
+		if err := g.validate(); err != nil {
+			t.Errorf("%s: %v", version, err)
+		}
+	}
+	for _, version := range []string{"0.6.1", "v0.6.9"} {
+		g := portusWith(&v1alpha1.PortusSpec{Version: version, IDP: &v1alpha1.PortusIDP{}})
+		if err := g.validate(); err == nil {
+			t.Errorf("%s: an idp on a Portus without one is accepted", version)
+		}
+	}
+}
+
 // With the AI gateway on, the platform owns the ledger's NetworkPolicy:
 // data planes from any namespace, and the listed clients on HTTP only.
 func TestLedgerNetworkPolicy(t *testing.T) {

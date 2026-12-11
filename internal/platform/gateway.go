@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -67,6 +69,8 @@ type GatewayOptions struct {
 	APIVersion, APIChannel string
 	// AI is Portus's AI gateway; nil leaves it off.
 	AI *v1alpha1.PortusAIGateway
+	// IDP turns on Portus's OIDC provider.
+	IDP bool
 }
 
 // GatewayFor is impl with the versions c's spec pins, or this k8scmdr's.
@@ -90,6 +94,7 @@ func GatewayFor(c *v1alpha1.Cluster, impl v1alpha1.GatewayImplementation) Gatewa
 				g.Version = p.Version
 			}
 			g.AI = p.AIGateway
+			g.IDP = p.IDP != nil
 		}
 		if g.APIVersion == "" {
 			g.APIVersion = GatewayAPIVersion
@@ -110,7 +115,19 @@ func (g GatewayOptions) validate() error {
 	if g.Implementation == v1alpha1.GatewayPortus && g.APIChannel != "experimental" {
 		return fmt.Errorf("portus needs the experimental Gateway API channel, not %s", g.APIChannel)
 	}
+	// "-0" is the lowest pre-release, so 0.7.0-rc.1 qualifies.
+	if g.IDP && semver.Compare(semverOf(g.Version), "v0.7.0-0") < 0 {
+		return fmt.Errorf("portus's idp needs Portus 0.7.0 or later, not %s: set spec.gateway.portus.version", g.Version)
+	}
 	return nil
+}
+
+// semverOf is version with the "v" golang.org/x/mod/semver wants.
+func semverOf(version string) string {
+	if strings.HasPrefix(version, "v") {
+		return version
+	}
+	return "v" + version
 }
 
 // InstalledGateway is the implementation the cluster runs, or "" for none.
@@ -173,6 +190,9 @@ func (g GatewayOptions) component() Component {
 				"replicasPerGateway": 1,
 			},
 			"aiGateway": g.aiValues(),
+			// Always set, so removing idp from the spec turns it off.
+			// Charts before 0.7.0 have no idp and ignore it.
+			"idp": map[string]any{"enabled": g.IDP},
 		},
 	}
 }

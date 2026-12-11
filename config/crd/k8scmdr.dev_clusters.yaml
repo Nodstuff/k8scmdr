@@ -365,6 +365,12 @@ spec:
                             - url
                             type: object
                         type: object
+                      idp:
+                        description: |-
+                          IDP turns on Portus's OIDC provider (portus-idp), which serves the
+                          IdentityProvider and OIDCClient objects. Needs Portus 0.7.0 or
+                          later. Off when absent.
+                        type: object
                       version:
                         description: |-
                           Version of the chart, such as 0.6.1. Empty: the version this

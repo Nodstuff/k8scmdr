@@ -335,6 +335,30 @@ spec:
 
 Attach AIRoutes to the `sandboxes` Gateway, as for any route.
 
+### Portus's OIDC provider
+
+From Portus 0.7.0, Portus can run an OIDC provider, `portus-idp`. It serves
+`IdentityProvider` and `OIDCClient` objects. It is off until
+`spec.gateway.portus.idp` is set, even to `{}`. This k8scmdr pins an older
+Portus, so pin a version that has it:
+
+```yaml
+spec:
+  gateway:
+    implementation: portus
+    portus:
+      version: 0.7.0      # the idp needs 0.7.0 or later
+      idp: {}
+```
+
+- **It keeps** its sessions, authorization codes and tokens in SQLite on a
+  1Gi volume in `portus-system`, on the cluster's default StorageClass.
+- **An older version is refused:** `cluster up` stops with an error rather
+  than install a Portus with no idp.
+- **Removing `idp`** turns it off on the next `cluster up`. Helm deletes
+  its volume, and the data on it. The CRDs and their objects stay, but
+  nothing serves them.
+
 ### Apps outside sandboxes
 
 The shared Gateway is the only way in, for sandboxes and for anything you
