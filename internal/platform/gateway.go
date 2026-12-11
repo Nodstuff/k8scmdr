@@ -71,6 +71,9 @@ type GatewayOptions struct {
 	AI *v1alpha1.PortusAIGateway
 	// IDP turns on Portus's OIDC provider.
 	IDP bool
+	// ClientCA makes the HTTPS listener ask for client certificates,
+	// trusting ClientCAConfigMap.
+	ClientCA bool
 }
 
 // GatewayFor is impl with the versions c's spec pins, or this k8scmdr's.
@@ -86,6 +89,7 @@ func GatewayFor(c *v1alpha1.Cluster, impl v1alpha1.GatewayImplementation) Gatewa
 			g.APIChannel = spec.API.Channel
 		}
 	}
+	g.ClientCA = spec.ClientCertificates != nil
 	switch impl {
 	case v1alpha1.GatewayPortus:
 		g.Version = PortusVersion
@@ -114,6 +118,9 @@ func GatewayFor(c *v1alpha1.Cluster, impl v1alpha1.GatewayImplementation) Gatewa
 func (g GatewayOptions) validate() error {
 	if g.Implementation == v1alpha1.GatewayPortus && g.APIChannel != "experimental" {
 		return fmt.Errorf("portus needs the experimental Gateway API channel, not %s", g.APIChannel)
+	}
+	if g.ClientCA && g.Implementation != v1alpha1.GatewayPortus {
+		return fmt.Errorf("spec.gateway.clientCertificates needs the Portus gateway, not %s", g.Implementation)
 	}
 	// "-0" is the lowest pre-release, so 0.7.0-rc.1 qualifies.
 	if g.IDP && semver.Compare(semverOf(g.Version), "v0.7.0-0") < 0 {
@@ -237,6 +244,7 @@ func (g GatewayOptions) values() map[string]any {
 		"service":         GatewayServiceFQDN(g.Implementation),
 		"aiGateway":       ai,
 		"portusNamespace": portusNamespace,
+		"clientCA":        g.ClientCA,
 	}
 }
 

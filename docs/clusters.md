@@ -359,6 +359,33 @@ spec:
   its volume, and the data on it. The CRDs and their objects stay, but
   nothing serves them.
 
+### Client certificates
+
+For apps whose clients log in with a certificate, such as workloads with
+Kubernetes pod certificates, the HTTPS listener can ask each client for one.
+Name the ClusterTrustBundles whose CAs it trusts:
+
+```yaml
+spec:
+  gateway:
+    implementation: portus
+    clientCertificates:
+      trustBundles: [myapp-workload-ca]   # ClusterTrustBundles; must exist
+```
+
+- **It is optional for clients:** one without a valid certificate still
+  connects, and the app behind the route decides what needs one.
+- **It applies to every hostname on port 443,** sandboxes included. A
+  browser that holds client certificates may offer a picker on any of them.
+- **k8scmdr copies the bundles** to the ConfigMap `k8scmdr-client-ca` in
+  `k8scmdr-system`, the form Gateway API reads. Its reaper keeps the copy
+  current, so a rotated CA reaches the gateway within a minute.
+- **A missing or empty bundle** stops `cluster up` with an error, and the
+  reaper keeps the last good copy, since a CA reference with no
+  certificates would stop the gateway serving HTTPS.
+- **It needs Portus and HTTPS** (`spec.dns`). Removing it turns it off on
+  the next `cluster up` and deletes the copy.
+
 ### Apps outside sandboxes
 
 The shared Gateway is the only way in, for sandboxes and for anything you

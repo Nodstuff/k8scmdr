@@ -62,6 +62,18 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   gatewayClassName: {{ if $envoy }}k8scmdr{{ else }}portus-gateway{{ end }}
+  {{- if and .Values.gateway.clientCA .Values.tls.enabled }}
+  # Ask HTTPS clients for a certificate, signed by a CA k8scmdr copies from
+  # the spec's ClusterTrustBundles. One without still connects. default
+  # covers every HTTPS port, and 443 is the only one.
+  tls:
+    frontend:
+      default:
+        validation:
+          mode: AllowInsecureFallback
+          caCertificateRefs:
+            - { group: "", kind: ConfigMap, name: k8scmdr-client-ca }
+  {{- end }}
   listeners:
     - name: http
       protocol: HTTP

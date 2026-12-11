@@ -103,19 +103,44 @@ func reportOrphans(e *sandbox.Env, nss []corev1.Namespace) {
 	}
 }
 
-// Run sweeps every Interval until ctx ends.
+// Run sweeps every Interval until ctx ends, and keeps the gateway's copy
+// of the client-certificate CAs current.
 func Run(ctx context.Context, e *sandbox.Env) {
 	logf(e.Log, "reaping expired sandboxes every %s", Interval)
+	var caErr string
 	for {
 		if err := Sweep(ctx, e, time.Now()); err != nil {
 			logf(e.Log, "sweep: %v", err)
 		}
+		caErr = SyncClientCA(ctx, e, caErr)
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(Interval):
 		}
 	}
+}
+
+// SyncClientCA copies the cluster's client-certificate trust bundles to the
+// gateway's ConfigMap, so a rotated CA reaches it. last is the error last
+// logged, so a lasting one is logged once; it returns the error now, or "".
+// On error the copy is left as it was: the gateway keeps the last good CA.
+func SyncClientCA(ctx context.Context, e *sandbox.Env, last string) string {
+	g := e.Core.Cluster.Spec.Gateway
+	if g == nil || g.ClientCertificates == nil {
+		return ""
+	}
+	changed, err := platform.SyncClientCA(ctx, e.Core.Kube, g.ClientCertificates.TrustBundles)
+	if err != nil {
+		if msg := err.Error(); msg != last {
+			logf(e.Log, "client CA: %s; the gateway keeps the copy it has", msg)
+		}
+		return err.Error()
+	}
+	if changed {
+		logf(e.Log, "client CA: copied %s to %s/%s", strings.Join(g.ClientCertificates.TrustBundles, ", "), platform.Namespace, platform.ClientCAConfigMap)
+	}
+	return ""
 }
 
 // LoadCluster reads the Cluster record from the reaper's ConfigMap.

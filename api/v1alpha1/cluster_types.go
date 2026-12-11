@@ -345,11 +345,30 @@ type GatewaySpec struct {
 	// +optional
 	Envoy *GatewayChart `json:"envoy,omitempty"`
 
+	// ClientCertificates makes the HTTPS listener ask clients for a
+	// certificate, for apps that log in with one. Off when absent.
+	// +optional
+	ClientCertificates *ClientCertificates `json:"clientCertificates,omitempty"`
+
 	// API is the Gateway API CRD release k8scmdr installs before the
 	// controller. Empty: for Portus, the release this k8scmdr pins; for
 	// Envoy, the CRDs its chart bundles.
 	// +optional
 	API *GatewayAPISpec `json:"api,omitempty"`
+}
+
+// ClientCertificates is the HTTPS listener's check of client certificates.
+// It applies to every hostname on port 443, and is optional: a client
+// without a valid certificate still connects, so the app behind the route
+// decides what a certificate is needed for. Portus only, with TLS.
+type ClientCertificates struct {
+	// TrustBundles are the ClusterTrustBundles whose CAs the gateway
+	// trusts. k8scmdr copies them to the ConfigMap k8scmdr-client-ca in
+	// k8scmdr-system, and its reaper keeps the copy current, so a rotated
+	// CA reaches the gateway within a minute. Each must exist before
+	// `cluster up`.
+	// +kubebuilder:validation:MinItems=1
+	TrustBundles []string `json:"trustBundles"`
 }
 
 // PortusSpec configures the Portus gateway.

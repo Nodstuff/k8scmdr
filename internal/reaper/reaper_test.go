@@ -10,6 +10,7 @@ import (
 	"time"
 
 	authv1 "k8s.io/api/authentication/v1"
+	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 	"github.com/Nodstuff/k8scmdr/internal/core"
+	"github.com/Nodstuff/k8scmdr/internal/platform"
 	"github.com/Nodstuff/k8scmdr/internal/sandbox"
 )
 
@@ -154,5 +156,33 @@ func TestSweepUninstallsThenDeletesOwnedNamespaces(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "lost-hub") {
 		t.Errorf("orphan reported again:\n%s", log)
+	}
+}
+
+func TestSyncClientCALogsALastingErrorOnce(t *testing.T) {
+	ctx := context.Background()
+	k := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platform.Namespace}})
+	var log bytes.Buffer
+	c := &v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Gateway: &v1alpha1.GatewaySpec{
+		ClientCertificates: &v1alpha1.ClientCertificates{TrustBundles: []string{"workload-ca"}},
+	}}}
+	e := &sandbox.Env{Core: &core.Env{Cluster: c, Kube: k, Log: &log}, Log: &log}
+
+	last := SyncClientCA(ctx, e, "")
+	last = SyncClientCA(ctx, e, last)
+	if last == "" || strings.Count(log.String(), "client CA:") != 1 {
+		t.Fatalf("last=%q, log:\n%s", last, log.String())
+	}
+
+	if _, err := k.CertificatesV1().ClusterTrustBundles().Create(ctx, &certv1.ClusterTrustBundle{
+		ObjectMeta: metav1.ObjectMeta{Name: "workload-ca"}, Spec: certv1.ClusterTrustBundleSpec{TrustBundle: "PEM"},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if last = SyncClientCA(ctx, e, last); last != "" || !strings.Contains(log.String(), "copied workload-ca") {
+		t.Fatalf("last=%q, log:\n%s", last, log.String())
+	}
+	if cm, err := k.CoreV1().ConfigMaps(platform.Namespace).Get(ctx, platform.ClientCAConfigMap, metav1.GetOptions{}); err != nil || cm.Data[platform.ClientCAKey] != "PEM\n" {
+		t.Fatalf("copy = %v, %v", cm, err)
 	}
 }

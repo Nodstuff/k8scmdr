@@ -34,6 +34,35 @@ subjects:
     name: k8scmdr-reaper
     namespace: {{ .Release.Namespace }}
 ---
+# And keeps the gateway's copy of the client-certificate CAs current.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: k8scmdr-reaper
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [k8scmdr-client-ca]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: k8scmdr-reaper
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: k8scmdr-reaper
+subjects:
+  - kind: ServiceAccount
+    name: k8scmdr-reaper
+    namespace: {{ .Release.Namespace }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -8,6 +8,7 @@ package platform
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -348,6 +349,16 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 		cs = slices.DeleteFunc(cs, func(c Component) bool {
 			return c.Release != o.Gateway.component().Release && c.Release != "k8scmdr-platform"
 		})
+	}
+	if o.Gateway.ClientCA && o.TLS == nil {
+		return errors.New("spec.gateway.clientCertificates needs HTTPS, and the cluster has no certificate: give it spec.dns")
+	}
+	if impl != "" {
+		// Before the Gateway that refers to it: Portus stops serving
+		// HTTPS on a port whose CA reference resolves to nothing.
+		if _, err := SyncClientCA(ctx, k, clientTrustBundles(c)); err != nil {
+			return fmt.Errorf("spec.gateway.clientCertificates: %w", err)
+		}
 	}
 	var ai *v1alpha1.PortusAIGateway
 	if impl == v1alpha1.GatewayPortus {

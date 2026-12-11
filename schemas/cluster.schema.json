@@ -334,6 +334,24 @@
               },
               "type": "object"
             },
+            "clientCertificates": {
+              "additionalProperties": false,
+              "description": "ClientCertificates makes the HTTPS listener ask clients for a\ncertificate, for apps that log in with one. Off when absent.",
+              "properties": {
+                "trustBundles": {
+                  "description": "TrustBundles are the ClusterTrustBundles whose CAs the gateway\ntrusts. k8scmdr copies them to the ConfigMap k8scmdr-client-ca in\nk8scmdr-system, and its reaper keeps the copy current, so a rotated\nCA reaches the gateway within a minute. Each must exist before\n`cluster up`.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "trustBundles"
+              ],
+              "type": "object"
+            },
             "envoy": {
               "additionalProperties": false,
               "description": "Envoy pins Envoy Gateway's chart version, when the cluster gets it.\nEmpty: the version this k8scmdr pins.",
