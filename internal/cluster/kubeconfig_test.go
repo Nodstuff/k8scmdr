@@ -73,3 +73,30 @@ func TestAccessRolesNeverNull(t *testing.T) {
 		t.Fatal("access_roles is nil")
 	}
 }
+
+// A machine that takes its kubeconfig from the record, such as an invited
+// colleague's, learns the public endpoint is closed, so with the tunnel
+// down k8scmdr says so instead of timing out.
+func TestKubeconfigFromRecordKnowsTheEndpointIsClosed(t *testing.T) {
+	ctx := context.Background()
+	m, _, store := newManager(t, "203.0.113.7")
+	m.KubeconfigDir = filepath.Join(m.KubeconfigDir, "new") // a machine with no k8scmdr directory yet
+	c := eksCluster()
+	c.Status.APIServer, c.Status.CertificateAuthority = "https://abc.eks.amazonaws.com", "Y2E="
+	c.Annotations = map[string]string{AnnotationPublicAPI: "closed"}
+	if err := store.Put(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if m.kubeconfigs().PublicClosed("dev") {
+		t.Fatal("closed before the kubeconfig was written")
+	}
+	if _, err := m.Kubeconfig(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if !m.kubeconfigs().PublicClosed("dev") {
+		t.Error("the record says closed, but this machine does not know")
+	}
+	if _, err := m.kubeconfigs().Path("dev"); err == nil || !strings.Contains(err.Error(), "public API endpoint is closed") {
+		t.Errorf("Path with the tunnel down: %v", err)
+	}
+}

@@ -39,7 +39,7 @@ func (k Kubeconfigs) Path(name string) (string, error) {
 	addr, up := k.TunnelAPI(name)
 	if !up {
 		if closed {
-			return "", fmt.Errorf("%s's public API endpoint is closed and its API does not answer through this machine's VPN tunnel; activate the tunnel in the WireGuard app (`k8scmdr vpn check %s` says what is wrong), or run `k8scmdr cluster up` for it to open the endpoint again", name, name)
+			return "", fmt.Errorf("%s's public API endpoint is closed and its API does not answer through this machine's VPN tunnel; activate the tunnel in the WireGuard app (`k8scmdr vpn check %s` says what is wrong), or run `k8scmdr cluster up` for it to open the endpoint again. A machine new to the cluster needs a config from an admin's `k8scmdr vpn invite %s NAME`, installed with `k8scmdr vpn join %s --config NAME.conf`", name, name, name, name)
 		}
 		return public, nil
 	}
@@ -150,6 +150,9 @@ func (k Kubeconfigs) SetPublicClosed(name string, closed bool) error {
 			return err
 		}
 		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
 	}
 	return os.WriteFile(p, []byte("closed by k8scmdr; `k8scmdr cluster up` opens it again\n"), 0o644)
 }

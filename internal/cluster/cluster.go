@@ -538,5 +538,12 @@ func (m *Manager) Kubeconfig(ctx context.Context, name string) (string, error) {
 	if c.Status.APIServer == "" || c.Status.CertificateAuthority == "" {
 		return "", fmt.Errorf("cluster %s's record has no API address or CA yet; run `k8scmdr cluster up` for it once more", name)
 	}
+	// So that, with the tunnel down, k8scmdr says so rather than time out
+	// on the closed public endpoint.
+	if c.Annotations[AnnotationPublicAPI] == "closed" {
+		if err := m.kubeconfigs().SetPublicClosed(name, true); err != nil {
+			return "", err
+		}
+	}
 	return m.writeKubeconfig(c, AWSName(name), c.Status.APIServer, c.Status.CertificateAuthority)
 }

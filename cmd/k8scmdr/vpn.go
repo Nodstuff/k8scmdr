@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 	"github.com/Nodstuff/k8scmdr/internal/cluster"
 	"github.com/Nodstuff/k8scmdr/internal/config"
 	"github.com/Nodstuff/k8scmdr/internal/infra"
@@ -32,23 +33,43 @@ func newVPN() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "vpn",
 		Short: "Join a cluster's WireGuard VPN to reach sandboxes by their real names",
+		Long: "A cluster with `vpn: {}` in its spec runs a WireGuard server. On the VPN,\n" +
+			"this machine reaches sandboxes, the registry and the Kubernetes API by their\n" +
+			"real names (https://<name>.<cluster>.<zone>), and the API's public endpoint\n" +
+			"can stay closed. Only the cluster's traffic goes through the tunnel.",
 	}
 	cmd.AddCommand(newVPNJoin(), newVPNInvite(), newVPNCheck(), newVPNLs(), newVPNRemove())
 	return cmd
 }
 
-// vpnServer connects to a cluster's VPN state and returns its sandbox domain.
-func vpnServer(ctx context.Context, name string) (*vpn.Server, kubernetes.Interface, string, error) {
+// vpnRecord reads a cluster's record, which must have a VPN.
+func vpnRecord(ctx context.Context, name string) (*v1alpha1.Cluster, error) {
 	m, err := newManager(ctx, os.Stderr)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, err
 	}
 	c, err := m.Store.Get(ctx, name)
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("cluster %s: %w", name, err)
+		return nil, fmt.Errorf("cluster %s: %w", name, err)
 	}
 	if c.Spec.VPN == nil {
-		return nil, nil, "", fmt.Errorf("cluster %s has no VPN; add `vpn: {}` to its spec and run `k8scmdr cluster up -f`", name)
+		return nil, fmt.Errorf("cluster %s has no VPN; add `vpn: {}` to its spec and run `k8scmdr cluster up -f`", name)
+	}
+	return c, nil
+}
+
+func clientCIDR(c *v1alpha1.Cluster) string {
+	if c.Spec.VPN.ClientCIDR != "" {
+		return c.Spec.VPN.ClientCIDR
+	}
+	return "10.99.0.0/24"
+}
+
+// vpnServer connects to a cluster's VPN state and returns its sandbox domain.
+func vpnServer(ctx context.Context, name string) (*vpn.Server, kubernetes.Interface, string, error) {
+	c, err := vpnRecord(ctx, name)
+	if err != nil {
+		return nil, nil, "", err
 	}
 	kc, err := kubeconfigPath(name)
 	if err != nil {
@@ -62,11 +83,7 @@ func vpnServer(ctx context.Context, name string) (*vpn.Server, kubernetes.Interf
 	if err != nil {
 		return nil, nil, "", err
 	}
-	cidr := c.Spec.VPN.ClientCIDR
-	if cidr == "" {
-		cidr = "10.99.0.0/24"
-	}
-	return &vpn.Server{Kube: k, Namespace: platform.Namespace, CIDR: cidr}, k, c.Name + "." + c.Spec.DNS.Zone, nil
+	return &vpn.Server{Kube: k, Namespace: platform.Namespace, CIDR: clientCIDR(c)}, k, c.Name + "." + c.Spec.DNS.Zone, nil
 }
 
 var nonLabel = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -94,11 +111,24 @@ func newVPNJoin() *cobra.Command {
 		Long: "Adds this machine to the cluster's WireGuard server, sends the cluster's names\n" +
 			"to the tunnel's DNS (asking for your password once), opens the tunnel in the\n" +
 			"WireGuard app and waits until sandboxes answer. Running it again is safe: it\n" +
-			"keeps your key and address and skips what is already done.",
+			"keeps your key and address and skips what is already done.\n\n" +
+			"Once the tunnel works it closes the API's public endpoint, so from then on\n" +
+			"everyone reaches the cluster through the VPN (--keep-public-api leaves it\n" +
+			"open). It needs the API, so the first machine joins while the endpoint is\n" +
+			"still open.\n\n" +
+			"After that, a machine joins with a config an admin made for it with\n" +
+			"`vpn invite`: --config installs it the same way, without needing the API\n" +
+			"first, so k8scmdr finds the tunnel.",
+		Example: "  k8scmdr vpn join dev\n" +
+			"  k8scmdr vpn join dev --config alice.conf   # with a config from `vpn invite`",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.cluster = args[0]
-			res, err := vpnJoin(cmd.Context(), cmd.OutOrStdout(), o)
+			join := vpnJoin
+			if o.config != "" {
+				join = adoptInvite
+			}
+			res, err := join(cmd.Context(), cmd.OutOrStdout(), o)
 			if err != nil {
 				return err
 			}
@@ -108,7 +138,9 @@ func newVPNJoin() *cobra.Command {
 			if err := waitConnected(cmd.Context(), cmd.OutOrStdout(), o.cluster, res.domain, wait); err != nil {
 				return err
 			}
-			if keepPublic {
+			// An invited machine leaves the endpoint as it is: closing it
+			// is for whoever runs the cluster.
+			if keepPublic || o.config != "" {
 				return nil
 			}
 			m, err := newManager(cmd.Context(), cmd.OutOrStdout())
@@ -125,6 +157,7 @@ func newVPNJoin() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&o.config, "config", "", "install this config from `vpn invite` instead of adding a peer")
 	cmd.Flags().StringVar(&o.name, "name", "", "peer name (default <user>-<host>)")
 	cmd.Flags().StringVarP(&o.out, "output", "o", "", "where to write the config (default ~/.config/k8scmdr/wireguard/k8scmdr-CLUSTER.conf)")
 	cmd.Flags().BoolVar(&o.noOpen, "no-open", false, "do not open the config in the WireGuard app")
@@ -136,8 +169,8 @@ func newVPNJoin() *cobra.Command {
 }
 
 type joinOpts struct {
-	cluster, name, out      string
-	noOpen, noDNS, reimport bool
+	cluster, name, out, config string
+	noOpen, noDNS, reimport    bool
 }
 
 type joinResult struct {
@@ -204,10 +237,69 @@ func vpnJoin(ctx context.Context, w io.Writer, o joinOpts) (*joinResult, error) 
 		}
 	}
 	fmt.Fprintf(w, "✓ %s is peer %s (%s) on %s\n", o.out, peer.Name, peer.Address, o.cluster)
+	return &joinResult{domain: domain}, connectTunnel(w, o, domain, srv.Addr().String(), changed)
+}
 
-	if !o.noDNS {
-		if err := ensureResolver(w, domain, srv.Addr().String()); err != nil {
+// adoptInvite installs a config from `vpn invite` where `vpn join` keeps
+// its own, so k8scmdr finds the tunnel and the API behind it. Unlike a join
+// it needs no API: the machine has none until the tunnel is up.
+func adoptInvite(ctx context.Context, w io.Writer, o joinOpts) (*joinResult, error) {
+	c, err := vpnRecord(ctx, o.cluster)
+	if err != nil {
+		return nil, err
+	}
+	conf, err := os.ReadFile(o.config)
+	if err != nil {
+		return nil, err
+	}
+	if vpn.ConfigPrivateKey(string(conf)) == "" {
+		return nil, fmt.Errorf("%s is not a WireGuard config; ask an admin for one from `k8scmdr vpn invite %s NAME`", o.config, o.cluster)
+	}
+	srv, err := (&vpn.Server{CIDR: clientCIDR(c)}).ServerAddress()
+	if err != nil {
+		return nil, err
+	}
+	if o.out == "" {
+		dir, err := config.Dir()
+		if err != nil {
 			return nil, err
+		}
+		o.out = filepath.Join(dir, "wireguard", "k8scmdr-"+o.cluster+".conf")
+	}
+	old, _ := os.ReadFile(o.out)
+	if mine := vpn.ConfigPrivateKey(string(old)); mine != "" && mine != vpn.ConfigPrivateKey(string(conf)) {
+		return nil, fmt.Errorf("%s already holds this machine's own VPN config for %s; it needs no invite. Activate that tunnel, or delete the file and run this again", o.out, o.cluster)
+	}
+	changed := string(conf) != string(old)
+	if changed {
+		if err := os.MkdirAll(filepath.Dir(o.out), 0o700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(o.out, conf, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	if c.Annotations[cluster.AnnotationPublicAPI] == "closed" {
+		dir, err := config.Dir()
+		if err != nil {
+			return nil, err
+		}
+		if err := kubeconfigs(dir).SetPublicClosed(o.cluster, true); err != nil {
+			return nil, err
+		}
+	}
+	fmt.Fprintf(w, "✓ installed %s as %s\n", o.config, o.out)
+	domain := c.Name + "." + c.Spec.DNS.Zone
+	return &joinResult{domain: domain}, connectTunnel(w, o, domain, srv.Addr().String(), changed)
+}
+
+// connectTunnel sends the cluster's names to the tunnel's DNS server and
+// gets the config at o.out into the WireGuard app, or says how to bring it
+// up on Linux.
+func connectTunnel(w io.Writer, o joinOpts, domain, dnsServer string, changed bool) error {
+	if !o.noDNS {
+		if err := ensureResolver(w, domain, dnsServer); err != nil {
+			return err
 		}
 	}
 	switch {
@@ -217,16 +309,12 @@ func vpnJoin(ctx context.Context, w io.Writer, o joinOpts) (*joinResult, error) 
 	case !changed && !o.reimport:
 		fmt.Fprintf(w, "✓ tunnel unchanged (if it is not in the WireGuard app, run again with --reimport)\n")
 		if _, err := tunnelAPI(o.cluster); err != nil {
-			if err := startTunnel(w, strings.TrimSuffix(filepath.Base(o.out), ".conf"), 5*time.Second); err != nil {
-				return nil, err
-			}
+			return startTunnel(w, strings.TrimSuffix(filepath.Base(o.out), ".conf"), 5*time.Second)
 		}
 	default:
-		if err := openInWireGuard(w, o.out); err != nil {
-			return nil, err
-		}
+		return openInWireGuard(w, o.out)
 	}
-	return &joinResult{domain: domain}, nil
+	return nil
 }
 
 const wireguardApp = "/Applications/WireGuard.app"
@@ -363,7 +451,12 @@ func newVPNCheck() *cobra.Command {
 	return &cobra.Command{
 		Use:   "check CLUSTER",
 		Short: "Check this machine reaches the cluster over the VPN, step by step",
-		Args:  cobra.ExactArgs(1),
+		Long: "Checks, in order, that the API answers through the tunnel, that this\n" +
+			"machine is a peer, that the VPN's load balancer has an address, that\n" +
+			"/etc/resolver sends the cluster's names to the tunnel, and that the\n" +
+			"registry answers by its real name. Each failure says how to fix it.",
+		Example: "  k8scmdr vpn check dev",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			w := cmd.OutOrStdout()
@@ -448,7 +541,10 @@ func newVPNLs() *cobra.Command {
 	return &cobra.Command{
 		Use:   "ls CLUSTER",
 		Short: "List the cluster's VPN peers and its endpoint",
-		Args:  cobra.ExactArgs(1),
+		Long: "Prints the VPN's public endpoint (its load balancer's address and port),\n" +
+			"then every peer: its name, tunnel address, who added it and when.",
+		Example: "  k8scmdr vpn ls dev",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, _, _, err := vpnServer(cmd.Context(), args[0])
 			if err != nil {
@@ -477,7 +573,10 @@ func newVPNRemove() *cobra.Command {
 	return &cobra.Command{
 		Use:   "remove CLUSTER PEER",
 		Short: "Remove a peer; its config stops working at once",
-		Args:  cobra.ExactArgs(2),
+		Long: "Removes PEER from the cluster's WireGuard server. Its config stops working\n" +
+			"at once; the machine needs `vpn join` or a new `vpn invite` to come back.",
+		Example: "  k8scmdr vpn remove dev alice",
+		Args:    cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, _, _, err := vpnServer(cmd.Context(), args[0])
 			if err != nil {
@@ -516,10 +615,13 @@ its config, for a colleague whose machine cannot reach the API yet (the
 public endpoint closes once someone joins) or for a CI job. Hand the file
 over as a secret: it holds the peer's private key. ` + "`vpn remove`" + ` revokes it.
 
-A colleague imports it in the WireGuard app, then runs
-  k8scmdr cluster kubeconfig CLUSTER
-A CI job on Linux, with --dns so sandbox names resolve through the tunnel:
-  sudo wg-quick up ./PEER.conf`,
+The colleague, or the CI job, installs it with
+` + "`k8scmdr vpn join CLUSTER --config PEER.conf`" + `, then runs
+` + "`k8scmdr cluster kubeconfig CLUSTER`" + `. --dns is for a Linux machine or CI
+runner: it sends all of its DNS through the tunnel, which answers the
+cluster's names and forwards the rest.`,
+		Example: "  k8scmdr vpn invite dev alice                 # writes alice.conf\n" +
+			"  k8scmdr vpn invite dev ci --dns -o ci.conf   # for a CI runner",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -569,6 +671,7 @@ A CI job on Linux, with --dns so sandbox names resolve through the tunnel:
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "✓ %s is peer %s (%s) on %s; sandboxes are https://<name>.%s\n", out, peer.Name, peer.Address, cluster, domain)
 			fmt.Fprintf(cmd.OutOrStdout(), "  it holds a private key: hand it over as a secret; `k8scmdr vpn remove %s %s` revokes it\n", cluster, name)
+			fmt.Fprintf(cmd.OutOrStdout(), "  they connect with: k8scmdr vpn join %s --config %s\n", cluster, filepath.Base(out))
 			return nil
 		},
 	}
