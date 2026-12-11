@@ -63,7 +63,50 @@ limited.
 
 This keeps people out of each other's sandboxes; it is not a security
 boundary. Everyone with access is cluster-admin in Kubernetes terms and can,
-for example, read the shared services' credentials.
+for example, read the shared services' credentials. For an app that deploys
+outside sandboxes, see [Tenants outside sandboxes](#tenants-outside-sandboxes).
+
+## Tenants outside sandboxes
+
+An app that deploys itself with `kubectl` or Helm, rather than as a
+sandbox, can run with a kubeconfig limited to its own namespaces. Name it in
+the cluster's spec:
+
+```yaml
+spec:
+  access:
+    namespaced:
+      - name: hub                 # the user is k8scmdr:access:hub
+        namespaces: [hub, hub-jobs]
+```
+
+`k8scmdr cluster up` creates any of those namespaces that are missing and
+binds the identity in each. Then:
+
+```sh
+export KUBECONFIG=$(k8scmdr cluster kubeconfig dev --as hub)
+```
+
+In each of its namespaces the identity has Kubernetes's `admin` role, plus
+the platform's namespaced kinds: routes onto the shared Gateway, Portus's
+AI gateway kinds and CloudNativePG clusters. Everything else is refused,
+including:
+
+- the platform's Helm releases and namespaces, such as `cnpg-system` and
+  `portus-system`;
+- other tenants' and sandboxes' namespaces;
+- cluster-scoped objects, such as ClusterRoles, ClusterRoleBindings and
+  CRDs. Apply those with the admin kubeconfig, deliberately.
+
+The kubeconfig holds the same AWS credentials as yours: it impersonates
+the identity, and anyone holding it could drop that. It prevents mistakes,
+such as a `helm upgrade` against a platform release, not intent.
+
+- Removing an identity, or one of its namespaces, removes its RoleBindings
+  at the next `cluster up`. The namespaces stay, with what is in them.
+- The file is written for the way this machine reaches the cluster now
+  (the VPN or the public endpoint). Run the command again after joining or
+  leaving the VPN.
 
 ## Inviting people and CI
 

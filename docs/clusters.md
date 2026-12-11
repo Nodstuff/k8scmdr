@@ -365,6 +365,10 @@ spec:
   a hostname another namespace's route already holds, so pick hostnames
   that are not likely sandbox names.
 
+To deploy such an app with a kubeconfig that can change only its own
+namespaces, give it a namespaced identity; see
+[Tenants outside sandboxes](sharing.md#tenants-outside-sandboxes).
+
 `k8scmdr cluster env NAME` prints the `KUBECONFIG`, `AWS_PROFILE` and
 `AWS_REGION` for working on a cluster by hand. The EKS cluster, and its
 kubectl context, is `k8scmdr-<name>`.

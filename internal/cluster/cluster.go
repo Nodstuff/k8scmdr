@@ -516,8 +516,9 @@ func (m *Manager) KubeconfigPath(name string) string {
 	return filepath.Join(m.KubeconfigDir, name+".yaml")
 }
 
+// accessRoles is never nil: Terraform cannot iterate over null.
 func accessRoles(c *v1alpha1.Cluster) []string {
-	if c.Spec.Access == nil {
+	if c.Spec.Access == nil || c.Spec.Access.Roles == nil {
 		return []string{}
 	}
 	return c.Spec.Access.Roles

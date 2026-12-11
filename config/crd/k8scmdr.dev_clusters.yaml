@@ -44,6 +44,56 @@ spec:
                   Access lets more IAM roles use the cluster, such as a CI role. Anyone
                   using the creator's role already can.
                 properties:
+                  namespaced:
+                    description: |-
+                      Namespaced are identities that may change only their own namespaces,
+                      for a tenant that deploys with kubectl or Helm rather than as a
+                      sandbox. `k8scmdr cluster kubeconfig CLUSTER --as NAME` writes a
+                      kubeconfig that acts as one. It holds the same AWS credentials, so it
+                      prevents mistakes, not intent: the platform's releases and every
+                      other namespace are out of its reach.
+                    items:
+                      description: NamespacedAccess is one identity limited to some
+                        namespaces.
+                      properties:
+                        name:
+                          description: Name of the identity; Kubernetes sees the user
+                            k8scmdr:access:<name>.
+                          maxLength: 40
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        namespaces:
+                          description: |-
+                            Namespaces it may change: admin within each, plus the routes, Portus
+                            and CloudNativePG kinds the platform installs. k8scmdr creates any
+                            that do not exist, and never deletes them.
+                          items:
+                            maxLength: 63
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                            type: string
+                          maxItems: 50
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                          x-kubernetes-validations:
+                          - message: the platform's own namespaces (kube-*, k8scmdr-*,
+                              cert-manager, cnpg-system, external-secrets, envoy-gateway-system,
+                              portus-system) cannot be given to a namespaced identity
+                            rule: self.all(n, !n.startsWith('kube-') && !n.startsWith('k8scmdr-')
+                              && !(n in ['cert-manager', 'cnpg-system', 'external-secrets',
+                              'envoy-gateway-system', 'portus-system']))
+                      required:
+                      - name
+                      - namespaces
+                      type: object
+                    maxItems: 50
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                    x-kubernetes-validations:
+                    - message: each namespaced identity needs its own name
+                      rule: self.all(a, self.exists_one(b, b.name == a.name))
                   roles:
                     description: |-
                       Roles are IAM role ARNs, given cluster-admin in Kubernetes. Who may
@@ -53,12 +103,6 @@ spec:
                     type: array
                     x-kubernetes-list-type: set
                 type: object
-              addons:
-                description: Addons is reserved and not used; see operators.
-                items:
-                  type: string
-                type: array
-                x-kubernetes-list-type: set
               admins:
                 description: |-
                   Admins may change and delete every sandbox; everyone else only their

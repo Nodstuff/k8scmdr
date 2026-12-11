@@ -190,11 +190,6 @@ type ClusterSpec struct {
 	// +optional
 	Core map[string]ClusterCore `json:"core,omitempty"`
 
-	// Addons is reserved and not used; see operators.
-	// +optional
-	// +listType=set
-	Addons []string `json:"addons,omitempty"`
-
 	// Operators installs opt-in operators for projects that bring their own
 	// custom resources: CloudNativePG, external-secrets. Default: none.
 	// +optional
@@ -440,4 +435,36 @@ type AccessSpec struct {
 	// +optional
 	// +listType=set
 	Roles []string `json:"roles,omitempty"`
+
+	// Namespaced are identities that may change only their own namespaces,
+	// for a tenant that deploys with kubectl or Helm rather than as a
+	// sandbox. `k8scmdr cluster kubeconfig CLUSTER --as NAME` writes a
+	// kubeconfig that acts as one. It holds the same AWS credentials, so it
+	// prevents mistakes, not intent: the platform's releases and every
+	// other namespace are out of its reach.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, b.name == a.name))",message="each namespaced identity needs its own name"
+	Namespaced []NamespacedAccess `json:"namespaced,omitempty"`
+}
+
+// NamespacedAccess is one identity limited to some namespaces.
+type NamespacedAccess struct {
+	// Name of the identity; Kubernetes sees the user k8scmdr:access:<name>.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=40
+	Name string `json:"name"`
+
+	// Namespaces it may change: admin within each, plus the routes, Portus
+	// and CloudNativePG kinds the platform installs. k8scmdr creates any
+	// that do not exist, and never deletes them.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:XValidation:rule="self.all(n, !n.startsWith('kube-') && !n.startsWith('k8scmdr-') && !(n in ['cert-manager', 'cnpg-system', 'external-secrets', 'envoy-gateway-system', 'portus-system']))",message="the platform's own namespaces (kube-*, k8scmdr-*, cert-manager, cnpg-system, external-secrets, envoy-gateway-system, portus-system) cannot be given to a namespaced identity"
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:items:MaxLength=63
+	// +listType=set
+	Namespaces []string `json:"namespaces"`
 }

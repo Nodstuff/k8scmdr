@@ -43,6 +43,56 @@
           "additionalProperties": false,
           "description": "Access lets more IAM roles use the cluster, such as a CI role. Anyone\nusing the creator's role already can.",
           "properties": {
+            "namespaced": {
+              "description": "Namespaced are identities that may change only their own namespaces,\nfor a tenant that deploys with kubectl or Helm rather than as a\nsandbox. `k8scmdr cluster kubeconfig CLUSTER --as NAME` writes a\nkubeconfig that acts as one. It holds the same AWS credentials, so it\nprevents mistakes, not intent: the platform's releases and every\nother namespace are out of its reach.",
+              "items": {
+                "additionalProperties": false,
+                "description": "NamespacedAccess is one identity limited to some namespaces.",
+                "properties": {
+                  "name": {
+                    "description": "Name of the identity; Kubernetes sees the user k8scmdr:access:\u003cname\u003e.",
+                    "maxLength": 40,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "type": "string"
+                  },
+                  "namespaces": {
+                    "description": "Namespaces it may change: admin within each, plus the routes, Portus\nand CloudNativePG kinds the platform installs. k8scmdr creates any\nthat do not exist, and never deletes them.",
+                    "items": {
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                      "type": "string"
+                    },
+                    "maxItems": 50,
+                    "minItems": 1,
+                    "type": "array",
+                    "x-kubernetes-list-type": "set",
+                    "x-kubernetes-validations": [
+                      {
+                        "message": "the platform's own namespaces (kube-*, k8scmdr-*, cert-manager, cnpg-system, external-secrets, envoy-gateway-system, portus-system) cannot be given to a namespaced identity",
+                        "rule": "self.all(n, !n.startsWith('kube-') \u0026\u0026 !n.startsWith('k8scmdr-') \u0026\u0026 !(n in ['cert-manager', 'cnpg-system', 'external-secrets', 'envoy-gateway-system', 'portus-system']))"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "name",
+                  "namespaces"
+                ],
+                "type": "object"
+              },
+              "maxItems": 50,
+              "type": "array",
+              "x-kubernetes-list-map-keys": [
+                "name"
+              ],
+              "x-kubernetes-list-type": "map",
+              "x-kubernetes-validations": [
+                {
+                  "message": "each namespaced identity needs its own name",
+                  "rule": "self.all(a, self.exists_one(b, b.name == a.name))"
+                }
+              ]
+            },
             "roles": {
               "description": "Roles are IAM role ARNs, given cluster-admin in Kubernetes. Who may\nchange which sandbox is still decided by owner and admins.",
               "items": {
@@ -53,14 +103,6 @@
             }
           },
           "type": "object"
-        },
-        "addons": {
-          "description": "Addons is reserved and not used; see operators.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "x-kubernetes-list-type": "set"
         },
         "admins": {
           "description": "Admins may change and delete every sandbox; everyone else only their\nown. Names are AWS session names before any @domain, as `ls` shows\nowners. The owner is always an admin.",

@@ -356,8 +356,31 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 	if err := ensureWebhookSecret(ctx, k, ai, randomReader); err != nil {
 		return fmt.Errorf("the ledger's webhook Secret: %w", err)
 	}
+	if o.TLS != nil {
+		cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+		if err != nil {
+			return err
+		}
+		d, err := dynamic.NewForConfig(cfg)
+		if err != nil {
+			return err
+		}
+		if err := retryFailedCertificate(ctx, d, f.log(), time.Now()); err != nil {
+			return err
+		}
+	}
 	if err := f.Installer(kubeconfig).Apply(ctx, cs...); err != nil {
 		return err
+	}
+	if !gatewayOnly {
+		// Before the ledger's Secrets, which go into namespaces this creates.
+		var ids []v1alpha1.NamespacedAccess
+		if c.Spec.Access != nil {
+			ids = c.Spec.Access.Namespaced
+		}
+		if err := grantNamespaced(ctx, k, ids, f.log()); err != nil {
+			return fmt.Errorf("namespaced access: %w", err)
+		}
 	}
 	if impl != "" {
 		if err := shareLedgerSecrets(ctx, k, ai, f.log()); err != nil {

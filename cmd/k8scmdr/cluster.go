@@ -219,14 +219,31 @@ func shellQuote(s string) string {
 }
 
 func newClusterKubeconfig() *cobra.Command {
-	return &cobra.Command{
+	var as string
+	cmd := &cobra.Command{
 		Use:   "kubeconfig NAME",
 		Short: "Print the path of a cluster's kubeconfig, writing it first on a machine that has none",
-		Args:  cobra.ExactArgs(1),
+		Long: `Print the path of a cluster's kubeconfig, writing it first on a machine
+that has none.
+
+With --as, write and print a kubeconfig that acts as one of the cluster's
+spec.access.namespaced identities instead: it may change only that
+identity's namespaces, so the platform's releases and other tenants are out
+of its reach. Run it again after joining or leaving the cluster's VPN.`,
+		Example: `  export KUBECONFIG=$(k8scmdr cluster kubeconfig dev --as hub)`,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			m, err := newManager(cmd.Context(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
+			}
+			if as != "" {
+				p, err := m.NamespacedKubeconfig(cmd.Context(), args[0], as)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), p)
+				return nil
 			}
 			if _, err := m.Kubeconfig(cmd.Context(), args[0]); err != nil {
 				return err
@@ -239,6 +256,8 @@ func newClusterKubeconfig() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&as, "as", "", "act as this spec.access.namespaced identity")
+	return cmd
 }
 
 func kubeconfigPath(name string) (string, error) {

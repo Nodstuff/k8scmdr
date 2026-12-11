@@ -283,3 +283,24 @@ func TestZotAllowsLongTransfers(t *testing.T) {
 		}
 	}
 }
+
+func TestNamespacedAccessRoles(t *testing.T) {
+	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: GatewayFor(&v1alpha1.Cluster{}, v1alpha1.GatewayPortus)})
+	for _, want := range []string{
+		"name: k8scmdr-namespaced\n",
+		`rbac.authorization.k8s.io/aggregate-to-admin: "true"`,
+		"name: k8scmdr-namespaced-platform-kinds",
+		`k8scmdr.dev/aggregate-to-namespaced: "true"`,
+		"apiGroups: [portus-gateway.dev]",
+		"apiGroups: [postgresql.cnpg.io]",
+		"resources: [httproutes,",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("platform chart lacks %q", want)
+		}
+	}
+	// Gateways stay the platform's: only routes onto the shared one.
+	if strings.Contains(out, "resources: [gateways") {
+		t.Error("namespaced identities may create Gateways")
+	}
+}
