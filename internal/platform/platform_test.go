@@ -97,6 +97,7 @@ func TestPlatformChartWithVPN(t *testing.T) {
 		`aws-load-balancer-type: nlb`,
 		`aws-load-balancer-additional-resource-tags: "owner=me,team=eng"`,
 		`loadBalancerSourceRanges: ["203.0.113.0/24"]`,
+		`aws-load-balancer-cross-zone-load-balancing-enabled: "true"`,
 		`name regex (.*\.)?dev\.sbx\.example\.com\.?$ k8scmdr-gateway.k8scmdr-system.svc.cluster.local.`,
 		"secretName: k8scmdr-wireguard",
 		"name: k8scmdr-gateway", // the fixed Service name DNS points at

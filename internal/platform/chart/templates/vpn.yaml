@@ -101,6 +101,11 @@ metadata:
   namespace: {{ .Release.Namespace }}
   annotations:
     service.beta.kubernetes.io/aws-load-balancer-type: nlb
+    # The NLB has an address in every zone, but only the node running the
+    # pod is a target. Without cross-zone, a client that resolved another
+    # zone's address (WireGuard resolves once, when the tunnel starts) has
+    # its packets dropped while the app still says Connected.
+    service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
     {{- with .Values.vpn.tags }}
     service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags: {{ . | quote }}
     {{- end }}
