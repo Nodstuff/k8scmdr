@@ -21,7 +21,7 @@ func TestMergedKeepsProjectBuild(t *testing.T) {
 }
 
 func TestLabelValue(t *testing.T) {
-	for in, want := range map[string]string{"tmeaney": "tmeaney", "tom@x.com": "tom_x.com", "-a-": "a"} {
+	for in, want := range map[string]string{"carol": "carol", "carol@x.com": "carol_x.com", "-a-": "a"} {
 		if got := labelValue(in); got != want {
 			t.Errorf("labelValue(%q) = %q, want %q", in, got, want)
 		}

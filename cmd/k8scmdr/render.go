@@ -51,7 +51,11 @@ func newRender() *cobra.Command {
 			"tenants), renders it like `helm template` and lists anything that cannot run\n" +
 			"in a sandbox namespace: cluster-scoped kinds, CRDs, objects aimed at other\n" +
 			"namespaces and, with --cluster, kinds the cluster does not serve. Exits 1 when\n" +
-			"there are problems.",
+			"there are problems. Use it to check a Project before deploying it.",
+		Example: "  k8scmdr render --project myapp --all-addons          # summary and check\n" +
+			"  k8scmdr render --project myapp -o manifest           # the YAML\n" +
+			"  k8scmdr render --project myapp --source ~/src/myapp  # your checkout's chart\n" +
+			"  k8scmdr render -f sandbox.yaml -c dev                # check kinds against a cluster",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runRender(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), o)
@@ -73,12 +77,23 @@ func newRender() *cobra.Command {
 }
 
 func newProject() *cobra.Command {
-	cmd := &cobra.Command{Use: "project", Short: "List the Projects in your catalogues"}
+	cmd := &cobra.Command{
+		Use:   "project",
+		Short: "List the Projects in your catalogues",
+		Long: "A Project is a saved recipe for one app: its chart, values, images and\n" +
+			"add-ons. Projects live in catalogues, the directories and git repos listed\n" +
+			"under `catalogues:` in ~/.config/k8scmdr/config.yaml.",
+	}
 	var cats []string
 	ls := &cobra.Command{
 		Use:   "ls",
 		Short: "List Projects, their add-ons and core services",
-		Args:  cobra.NoArgs,
+		Long: "Lists every Project in your catalogues (or in those given with --catalogue):\n" +
+			"the shared services it can use, its add-ons and which catalogue it is in.\n" +
+			"Git catalogues are fetched first.",
+		Example: "  k8scmdr project ls\n" +
+			"  k8scmdr project ls --catalogue https://github.com/org/k8scmdr-catalogue#main",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			f, refs, err := fetcher(cats, cmd.ErrOrStderr(), false)
 			if err != nil {

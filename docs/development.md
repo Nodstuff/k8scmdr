@@ -4,7 +4,12 @@
 make build      # the reaper (linux/arm64), then bin/k8scmdr
 make test       # go test ./...
 make check      # fails if generated files are stale, then vets and tests
+make docs       # regenerates docs/commands.md from the CLI's help
 ```
+
+`docs/commands.md` is generated from each command's help text. A test fails
+when it is stale, and when a command has no long help or no example, so
+change the help in `cmd/k8scmdr/` and run `make docs`.
 
 The ownership policy has a test against a real kube-apiserver. It runs
 when `KUBEBUILDER_ASSETS` points at envtest's binaries:
@@ -53,7 +58,6 @@ git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
 | `internal/tui/` | The TUI (Bubble Tea v2, Bubbles, huh). It has its own types; `cmd/k8scmdr/tui.go` connects them to the rest. |
 | `cmd/k8scmdr/` | The CLI. |
 | `cmd/k8scmdr-reaper/` | The reaper's in-cluster binary. |
-| `docs/research/` | Prior-art research behind the design. |
 
 ## Changing the spec
 

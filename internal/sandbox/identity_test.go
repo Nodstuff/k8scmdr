@@ -17,8 +17,8 @@ import (
 
 func TestShortName(t *testing.T) {
 	for in, want := range map[string]string{
-		"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/tmeaney@example.com": "tmeaney",
-		"arn:aws:sts::1:assumed-role/github-ci/ci-myrepo":                                     "ci-myrepo",
+		"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin_abc/carol@example.com": "carol",
+		"arn:aws:sts::1:assumed-role/github-ci/ci-myrepo":                                   "ci-myrepo",
 		"alice@example.com": "alice",
 		"bob":               "bob",
 	} {
@@ -47,9 +47,9 @@ func TestNameOf(t *testing.T) {
 		u    authv1.UserInfo
 		want string
 	}{
-		{eksUser(sso + "tmeaney@example.com"), "tmeaney"},
+		{eksUser(sso + "carol@example.com"), "carol"},
 		{eksUser("arn:aws:sts::1:assumed-role/github-ci/ci-myrepo"), "ci-myrepo"},
-		{authv1.UserInfo{Username: sso + "tmeaney@example.com"}, "tmeaney"}, // no extra: the username
+		{authv1.UserInfo{Username: sso + "carol@example.com"}, "carol"}, // no extra: the username
 		{authv1.UserInfo{Username: "alice@example.com"}, "alice"},
 		{authv1.UserInfo{Username: "x", Extra: map[string]authv1.ExtraValue{"sessionname": {"bob@example.com"}}}, "bob"}, // impersonated
 	} {
@@ -64,7 +64,7 @@ func envAs(username string, admins ...string) *Env {
 	k.PrependReactor("create", "selfsubjectreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, &authv1.SelfSubjectReview{Status: authv1.SelfSubjectReviewStatus{UserInfo: eksUser(username)}}, nil
 	})
-	c := &v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Owner: "tmeaney", Admins: admins}}
+	c := &v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Owner: "carol", Admins: admins}}
 	return &Env{Core: &core.Env{Cluster: c, Kube: k}}
 }
 
@@ -78,7 +78,7 @@ func TestMayChange(t *testing.T) {
 	}{
 		{sso + "alice@example.com", "alice", nil, true},                           // owner
 		{sso + "alice@example.com", "bob", nil, false},                            // someone else's
-		{sso + "tmeaney@example.com", "bob", nil, true},                           // the cluster's owner is an admin
+		{sso + "carol@example.com", "bob", nil, true},                             // the cluster's owner is an admin
 		{sso + "carol@example.com", "bob", []string{"carol"}, true},               // a listed admin
 		{"system:serviceaccount:k8scmdr-system:k8scmdr-reaper", "bob", nil, true}, // the reaper
 		{sso + "alice@example.com", "", nil, true},                                // no owner recorded
@@ -106,7 +106,7 @@ func TestVisible(t *testing.T) {
 	}
 	for who, want := range map[string]string{
 		sso + "alice@example.com":                             "a",
-		sso + "tmeaney@example.com":                           "a,b",
+		sso + "carol@example.com":                             "a,b",
 		"system:serviceaccount:k8scmdr-system:k8scmdr-reaper": "a,b",
 	} {
 		got, err := Visible(ctx, envAs(who), slices.Clone(rows))

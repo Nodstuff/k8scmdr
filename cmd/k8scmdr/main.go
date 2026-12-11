@@ -33,8 +33,13 @@ func main() {
 
 func newRoot() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "k8scmdr",
-		Short:         "Disposable Kubernetes sandboxes for any Helm chart",
+		Use:   "k8scmdr",
+		Short: "Disposable Kubernetes sandboxes for any Helm chart",
+		Long: "Disposable Kubernetes sandboxes for any Helm chart.\n\n" +
+			"With no command, k8scmdr opens a terminal UI listing every sandbox on every\n" +
+			"cluster, where n makes a new one. The commands below do the same from a\n" +
+			"shell or CI. Start with `k8scmdr cluster up` for a cluster of your own, or\n" +
+			"`k8scmdr cluster kubeconfig` for one someone else runs.",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -49,9 +54,11 @@ func newRoot() *cobra.Command {
 
 func newVersion() *cobra.Command {
 	return &cobra.Command{
-		Use:   "version",
-		Short: "Print the version",
-		Args:  cobra.NoArgs,
+		Use:     "version",
+		Short:   "Print the version",
+		Long:    "Prints the version of this k8scmdr binary, such as 0.1.7.",
+		Example: "  k8scmdr version",
+		Args:    cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
 			fmt.Fprintln(cmd.OutOrStdout(), version)
 		},
@@ -64,8 +71,10 @@ func newValidate() *cobra.Command {
 		Use:   "validate -f FILE [-f FILE...]",
 		Short: "Check Sandbox, Project and Cluster files against the spec",
 		Long: "Applies defaults and checks each document against the same schema and CEL\n" +
-			"rules the k8scmdr API server will enforce. Use -f - to read stdin.",
-		Args: cobra.NoArgs,
+			"rules k8scmdr enforces, and reports every problem with its field. It needs no\n" +
+			"cluster or network. Use -f - to read stdin.",
+		Example: "  k8scmdr validate -f dev.yaml -f projects/myapp/project.yaml",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if len(files) == 0 {
 				return errors.New("give at least one file with -f")

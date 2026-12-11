@@ -14,7 +14,7 @@ catalogues:
 ```
 
 ```sh
-k8scmdr project ls
+k8scmdr project ls    # every Project in your catalogues, its add-ons and shared services
 ```
 
 ## Writing a Project
@@ -214,7 +214,7 @@ the chart at its tenant, per mode. A sandbox picks each service's mode with
 `--core` (`tenant` by default, or `own` to deploy the chart's own copy):
 
 ```sh
-k8scmdr up --project myapp --core nats=own
+k8scmdr up --project myapp --core nats=own   # its own NATS; a tenant on the others
 ```
 
 Each service's options come from the Project: postgres `extensions`; nats
@@ -223,7 +223,8 @@ errors. Tenants can be managed by hand too:
 
 ```sh
 k8scmdr tenant create t1 -c dev --pg-extension vector   # prints in-cluster URLs and credentials
-k8scmdr tenant ls -c dev
+k8scmdr tenant get t1 -c dev                            # prints them again
+k8scmdr tenant ls -c dev                                # every tenant, sandboxes' included
 k8scmdr tenant delete t1 -c dev                         # drops the database, streams, account and client
 ```
 

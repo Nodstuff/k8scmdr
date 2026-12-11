@@ -1,4 +1,4 @@
-.PHONY: generate build reaper test check
+.PHONY: generate build reaper test check docs
 
 # Regenerate deepcopy code, CRDs and JSON Schemas from api/v1alpha1.
 generate:
@@ -18,6 +18,10 @@ reaper:
 
 test:
 	go test ./...
+
+# Regenerate docs/commands.md from the CLI's help.
+docs:
+	go test ./cmd/k8scmdr -run TestCommandsDoc -update
 
 # Fails if generated files are stale, then vets and tests.
 check: generate

@@ -88,6 +88,8 @@ func clusterGatewayCmd() *cobra.Command {
 		Long: `A cluster starts with no gateway; the first sandbox deployed installs the
 one its Project names, else Portus. This installs one before that, or shows
 which one the cluster runs. A cluster runs one: it refuses the other.`,
+		Example: "  k8scmdr cluster gateway dev          # which one it runs\n" +
+			"  k8scmdr cluster gateway dev envoy    # install Envoy Gateway now",
 		Args:      cobra.RangeArgs(1, 2),
 		ValidArgs: gatewayNames,
 		RunE: func(cmd *cobra.Command, args []string) error {

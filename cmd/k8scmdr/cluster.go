@@ -41,6 +41,10 @@ func newCluster() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cluster",
 		Short: "Create, list and destroy clusters that host sandboxes",
+		Long: "A cluster is an EKS cluster that k8scmdr creates and destroys with Terraform,\n" +
+			"plus the platform it installs on it: certificates, a registry, the reaper,\n" +
+			"and optionally a VPN, shared services and operators. Every cluster's record\n" +
+			"lives in the state bucket, so any machine with access sees the same list.",
 	}
 	cmd.AddCommand(newClusterUp(), newClusterBootstrap(), newClusterDown(), newClusterLs(), newClusterKubeconfig(), newClusterEnv(), newClusterConnect(), clusterGatewayCmd())
 	return cmd
@@ -52,8 +56,14 @@ func newClusterUp() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "up -f cluster.yaml",
 		Short: "Create a cluster, or apply changes to an existing one",
-		Long: "Records the cluster in the state bucket, then runs Terraform. Creating an\n" +
-			"EKS cluster takes about 15 minutes and costs money until `cluster down`.",
+		Long: "Records the cluster in the state bucket, runs Terraform (a VPC and an EKS\n" +
+			"cluster), then installs the platform. It shows what it will do and asks\n" +
+			"first. Creating a cluster takes about 15 minutes and costs money until\n" +
+			"`cluster down`.\n\n" +
+			"Run it again after editing the file to apply the change; it is also how you\n" +
+			"upgrade Kubernetes (one minor version at a time) and the platform.",
+		Example: "  k8scmdr cluster up -f dev.yaml\n" +
+			"  k8scmdr cluster up -f dev.yaml -y   # no prompt, for scripts",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c, err := readCluster(file)
@@ -89,7 +99,13 @@ func newClusterBootstrap() *cobra.Command {
 	return &cobra.Command{
 		Use:   "bootstrap NAME",
 		Short: "Install or upgrade the platform layer on an existing cluster, without Terraform",
-		Args:  cobra.ExactArgs(1),
+		Long: "Runs only the last step of `cluster up`: installs or upgrades the platform\n" +
+			"(cert-manager, the registry, the reaper, the VPN, the core and operators)\n" +
+			"from the cluster's recorded spec. Terraform is not run, so AWS resources\n" +
+			"are left as they are. Use it after upgrading k8scmdr, or to repair the\n" +
+			"platform.",
+		Example: "  k8scmdr cluster bootstrap dev",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			m, err := newManager(cmd.Context(), cmd.ErrOrStderr())
 			if err != nil {
@@ -111,7 +127,14 @@ func newClusterDown() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "down NAME",
 		Short: "Destroy a cluster and everything Terraform made for it",
-		Args:  cobra.ExactArgs(1),
+		Long: "Deletes what runs in the cluster in an order that leaves no volumes or load\n" +
+			"balancers behind, runs `terraform destroy`, then removes the cluster's\n" +
+			"records from the state bucket. It asks first.\n\n" +
+			"It refuses while sandboxes remain, and, when the API's public endpoint is\n" +
+			"closed, while this machine's VPN tunnel is down. --force overrides both.",
+		Example: "  k8scmdr cluster down dev\n" +
+			"  k8scmdr cluster down dev --force -y   # sandboxes and all, no prompt",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			m, err := newManager(cmd.Context(), cmd.ErrOrStderr())
@@ -144,6 +167,9 @@ func newClusterLs() *cobra.Command {
 		Use:     "ls",
 		Aliases: []string{"list"},
 		Short:   "List every cluster in the state bucket",
+		Long: "Lists every cluster recorded in the state bucket, from any machine: its\n" +
+			"provider, region, phase (Ready once `cluster up` has finished), owner and age.",
+		Example: "  k8scmdr cluster ls",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := newManager(cmd.Context(), io.Discard)
@@ -175,7 +201,9 @@ func newClusterEnv() *cobra.Command {
 		Short: "Print the shell exports that point kubectl and the AWS CLI at a cluster",
 		Long: "Prints KUBECONFIG (through the VPN tunnel when it is up), AWS_PROFILE and\n" +
 			"AWS_REGION for the cluster, with its EKS name and hostnames as comments.\n" +
-			"Use it as: eval \"$(k8scmdr cluster env dev)\"",
+			"Use it to run kubectl, helm or the AWS CLI against the cluster by hand.",
+		Example: "  eval \"$(k8scmdr cluster env dev)\"\n" +
+			"  kubectl get pods -A",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load()
@@ -224,14 +252,18 @@ func newClusterKubeconfig() *cobra.Command {
 		Use:   "kubeconfig NAME",
 		Short: "Print the path of a cluster's kubeconfig, writing it first on a machine that has none",
 		Long: `Print the path of a cluster's kubeconfig, writing it first on a machine
-that has none.
+that has none. The kubeconfig holds no credential: it gets a token from
+` + "`aws eks get-token`" + ` with your AWS profile each time. When this machine's
+VPN tunnel is up, the path printed is the one that goes through it, so run
+it again after joining or leaving the VPN.
 
 With --as, write and print a kubeconfig that acts as one of the cluster's
 spec.access.namespaced identities instead: it may change only that
 identity's namespaces, so the platform's releases and other tenants are out
-of its reach. Run it again after joining or leaving the cluster's VPN.`,
-		Example: `  export KUBECONFIG=$(k8scmdr cluster kubeconfig dev --as hub)`,
-		Args:    cobra.ExactArgs(1),
+of its reach.`,
+		Example: `  export KUBECONFIG=$(k8scmdr cluster kubeconfig dev)
+  export KUBECONFIG=$(k8scmdr cluster kubeconfig dev --as hub)`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			m, err := newManager(cmd.Context(), cmd.ErrOrStderr())
 			if err != nil {
@@ -298,6 +330,8 @@ func newClusterConnect() *cobra.Command {
 		Long: "Serves every sandbox at http://<name>.<cluster>.localhost:PORT and the\n" +
 			"cluster's registry at localhost:PORT, through port-forwards. Nothing is\n" +
 			"exposed outside the cluster. Runs until Ctrl-C.",
+		Example: "  k8scmdr cluster connect dev\n" +
+			"  curl http://alice-myapp.dev.localhost:8080",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kc, err := kubeconfigPath(args[0])

@@ -40,7 +40,7 @@ func TestOwnershipPolicy(t *testing.T) {
 	t.Cleanup(func() { _ = env.Stop() })
 	ctx := context.Background()
 
-	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Admins: []string{"tmeaney"}})
+	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Admins: []string{"carol"}})
 	d := dynamic.NewForConfigOrDie(cfg)
 	applyKinds(t, d, out, "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
 
@@ -56,7 +56,7 @@ func TestOwnershipPolicy(t *testing.T) {
 		}
 		return kubernetes.NewForConfigOrDie(c)
 	}
-	alice, bob, admin := as(sso+"alice@example.com"), as(sso+"bob@example.com"), as(sso+"tmeaney@example.com")
+	alice, bob, admin := as(sso+"alice@example.com"), as(sso+"bob@example.com"), as(sso+"carol@example.com")
 	reaper := as("system:serviceaccount:k8scmdr-system:k8scmdr-reaper")
 	// An app's hub: a service account in the sandbox, which creates the
 	// extra namespaces the sandbox owns.

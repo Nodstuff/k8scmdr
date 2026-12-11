@@ -11,8 +11,8 @@ port shows nothing to a scanner; `vpn.sourceRanges` narrows it further.
 ```sh
 k8scmdr vpn join dev       # one command: peer, DNS, WireGuard app, connected
 k8scmdr vpn check dev      # what is wrong, step by step
-k8scmdr vpn ls dev
-k8scmdr vpn remove dev NAME
+k8scmdr vpn ls dev         # the VPN's endpoint and every peer
+k8scmdr vpn remove dev NAME   # revoke a peer; its config stops working at once
 ```
 
 `join` adds this machine as a peer and writes its config to
@@ -115,17 +115,27 @@ other roles go in `spec.access.roles`. Because the public endpoint is
 closed, a newcomer also needs a VPN config, which an admin makes:
 
 ```sh
-k8scmdr vpn invite dev alice                  # writes alice.conf
-k8scmdr vpn invite dev ci --dns -o ci.conf    # for a CI runner
+k8scmdr vpn invite dev alice                  # writes alice.conf, for a person
+k8scmdr vpn invite dev ci --dns -o ci.conf    # for a CI runner: all its DNS through the tunnel
 ```
 
 The config holds a private key, so hand it over as a secret.
 `k8scmdr vpn remove dev alice` revokes it.
 
-- **A person** imports `alice.conf` in the WireGuard app, then runs
-  `k8scmdr cluster kubeconfig dev`, which writes their kubeconfig from the
-  state bucket.
-- **A CI job** stores the config as a secret and runs
-  `sudo wg-quick up ./ci.conf`. `--dns` sends all of the runner's lookups
-  through the tunnel, which answers the cluster's names and forwards the
-  rest. See the workflow in the [README](../README.md#in-ci).
+- **A person** runs `k8scmdr vpn join dev --config alice.conf`. It
+  installs the config where k8scmdr looks for the tunnel, sends the
+  cluster's names to the tunnel's DNS, opens it in the WireGuard app and
+  waits until the cluster answers. Then `k8scmdr cluster kubeconfig dev`
+  writes their kubeconfig from the state bucket. Their AWS identity must
+  already be allowed in; see the
+  [README](../README.md#joining-a-cluster-someone-else-runs).
+- **A CI job** stores the config as a secret, runs
+  `sudo wg-quick up ./ci.conf`, then
+  `k8scmdr vpn join dev --config ci.conf --no-open --no-dns` so k8scmdr
+  finds the tunnel. `--dns` sends all of the runner's lookups through the
+  tunnel, which answers the cluster's names and forwards the rest. See the
+  workflow in the [README](../README.md#in-ci).
+
+Importing the config in the WireGuard app by hand also brings the tunnel
+up, but k8scmdr does not know about it: it keeps trying the closed public
+endpoint. Use `vpn join --config`.

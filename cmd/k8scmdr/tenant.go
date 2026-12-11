@@ -32,7 +32,12 @@ func newTenant() *cobra.Command {
 	create := &cobra.Command{
 		Use:   "create NAME",
 		Short: "Create a tenant, or bring an existing one up to date, and print its connection details",
-		Args:  cobra.ExactArgs(1),
+		Long: "Creates a tenant on every shared service the cluster runs: a database and\n" +
+			"role on Postgres, an account on NATS and an OIDC client on Dex. Prints the\n" +
+			"in-cluster addresses and credentials, which are also kept in the Secret\n" +
+			"tenant-NAME in k8scmdr-core. Running it again keeps the passwords.",
+		Example: "  k8scmdr tenant create t1 -c dev --pg-extension vector",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := coreEnv(cmd.Context(), clusterName, cmd.ErrOrStderr())
 			if err != nil {
@@ -51,9 +56,11 @@ func newTenant() *cobra.Command {
 	create.Flags().StringSliceVar(&redirects, "redirect-uri", nil, "OIDC redirect URI for the tenant's Dex client (default http://NAME.<cluster>.<zone>/callback)")
 
 	get := &cobra.Command{
-		Use:   "get NAME",
-		Short: "Print a tenant's connection details",
-		Args:  cobra.ExactArgs(1),
+		Use:     "get NAME",
+		Short:   "Print a tenant's connection details",
+		Long:    "Prints a tenant's in-cluster addresses and credentials for each shared service.",
+		Example: "  k8scmdr tenant get t1 -c dev",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := coreEnv(cmd.Context(), clusterName, cmd.ErrOrStderr())
 			if err != nil {
@@ -72,7 +79,10 @@ func newTenant() *cobra.Command {
 	del := &cobra.Command{
 		Use:   "delete NAME",
 		Short: "Delete a tenant and all its data from every core service",
-		Args:  cobra.ExactArgs(1),
+		Long: "Drops the tenant's database and role, its NATS account and streams, and its\n" +
+			"Dex client, then its Secret. The data cannot be recovered.",
+		Example: "  k8scmdr tenant delete t1 -c dev",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := coreEnv(cmd.Context(), clusterName, cmd.ErrOrStderr())
 			if err != nil {
@@ -88,9 +98,11 @@ func newTenant() *cobra.Command {
 	}
 
 	ls := &cobra.Command{
-		Use:   "ls",
-		Short: "List a cluster's tenants",
-		Args:  cobra.NoArgs,
+		Use:     "ls",
+		Short:   "List a cluster's tenants",
+		Long:    "Lists the tenants on a cluster's shared services, sandboxes' included.",
+		Example: "  k8scmdr tenant ls -c dev",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := coreEnv(cmd.Context(), clusterName, cmd.ErrOrStderr())
 			if err != nil {

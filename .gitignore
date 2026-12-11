@@ -2,3 +2,4 @@
 /internal/reaper/image/bin/*
 !/internal/reaper/image/bin/.gitkeep
 /k8scmdr
+/.claude/

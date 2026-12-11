@@ -278,7 +278,14 @@ func newDeploy() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "deploy NAME",
 		Short: "Rebuild a sandbox's images and deploy it again, as it was last brought up",
-		Args:  cobra.ExactArgs(1),
+		Long: "Deploys an existing sandbox again with the settings it was last brought up\n" +
+			"with: the same Project, checkout, add-ons and shared-service modes. Images\n" +
+			"are rebuilt from the checkout and pushed; passwords and the tenant are kept.\n" +
+			"Use it after changing your code. The sandbox's lifetime starts again.",
+		Example: "  k8scmdr deploy alice-myapp\n" +
+			"  k8scmdr deploy alice-myapp --only api   # rebuild one image, reuse the rest\n" +
+			"  k8scmdr deploy alice-myapp --no-build   # just reinstall the chart",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			e, done, err := sandboxEnv(ctx, clusterName, cmd.ErrOrStderr(), cats, false)
@@ -308,7 +315,12 @@ func newDown() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "down NAME",
 		Short: "Delete a sandbox: its release, owned namespaces, namespace, volumes and tenant",
-		Args:  cobra.ExactArgs(1),
+		Long: "Deletes a sandbox now, rather than waiting for its lifetime to run out: its\n" +
+			"routes, its Helm release (with hooks), its images in the registry, the\n" +
+			"namespaces it owns, its tenant on the shared services, then its namespace\n" +
+			"and volumes. Only the sandbox's owner or a cluster admin may delete it.",
+		Example: "  k8scmdr down alice-myapp",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			e, done, err := sandboxEnv(ctx, clusterName, cmd.ErrOrStderr(), nil, false)
@@ -334,7 +346,10 @@ func newLs() *cobra.Command {
 		Short: "List the sandboxes on every cluster",
 		Long: "Lists the sandboxes on every ready cluster, or on one with -c. EXPIRES is\n" +
 			"when the cluster's reaper deletes the sandbox; deploying again or\n" +
-			"`k8scmdr extend` moves it.",
+			"`k8scmdr extend` moves it. PROBLEM is the first thing stopping it from\n" +
+			"being ready. You see your own sandboxes; cluster admins see everyone's.",
+		Example: "  k8scmdr ls\n" +
+			"  k8scmdr ls -c dev",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -419,8 +434,8 @@ func newExtend() *cobra.Command {
 		Use:   "extend NAME",
 		Short: "Keep a sandbox for longer",
 		Long:  "Sets the sandbox to be deleted --for from now, instead of when its ttl runs out.",
-		Example: "  k8scmdr extend tom-myapp\n" +
-			"  k8scmdr extend tom-myapp --for 72h",
+		Example: "  k8scmdr extend alice-myapp\n" +
+			"  k8scmdr extend alice-myapp --for 72h",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if d <= 0 {
@@ -450,7 +465,12 @@ func newStatus() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status NAME",
 		Short: "Show a sandbox's workloads, pods, URLs and recent warnings",
-		Args:  cobra.ExactArgs(1),
+		Long: "Shows one sandbox in detail: its URLs, when it expires, its workloads,\n" +
+			"every pod and its state, recent warning events, and what it owns outside\n" +
+			"its namespace (other namespaces and cluster-scoped objects). Start here\n" +
+			"when a sandbox is not ready.",
+		Example: "  k8scmdr status alice-myapp",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			e, done, err := sandboxEnv(ctx, clusterName, cmd.ErrOrStderr(), nil, false)
@@ -474,7 +494,12 @@ func newLogs() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "logs NAME [POD-PREFIX]",
 		Short: "Stream a sandbox's logs, every pod and container, or those whose name starts with POD-PREFIX",
-		Args:  cobra.RangeArgs(1, 2),
+		Long: "Prints the logs of every container in the sandbox, each line prefixed with\n" +
+			"its pod and container, or only the pods whose name starts with POD-PREFIX.\n" +
+			"With -f it keeps streaming the pods that were running when it started.",
+		Example: "  k8scmdr logs alice-myapp\n" +
+			"  k8scmdr logs alice-myapp api -f   # only pods named api*, and follow",
+		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			e, done, err := sandboxEnv(ctx, clusterName, cmd.ErrOrStderr(), nil, false)

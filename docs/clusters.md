@@ -31,7 +31,7 @@ acme:
 
 ```sh
 k8scmdr cluster up -f cluster.yaml     # about 15 minutes; asks first (-y skips)
-k8scmdr cluster ls
+k8scmdr cluster ls                     # every cluster in the state bucket, from any machine
 k8scmdr cluster kubeconfig dev         # prints the kubeconfig's path, writing it if this machine has none
 k8scmdr cluster down dev               # asks first (-y skips)
 ```
@@ -119,7 +119,8 @@ overrides both.
 
 After Terraform, `cluster up` installs a fixed platform layer with the Helm
 SDK (no `helm` binary needed). Every chart is pinned in `internal/platform`.
-`k8scmdr cluster bootstrap NAME` runs only this step again.
+`k8scmdr cluster bootstrap NAME` runs only this step again, without
+Terraform.
 
 | Release | What it does |
 |---|---|
@@ -408,7 +409,7 @@ port-forwards, until Ctrl-C. It needs the API, so it works while the public
 endpoint is open or through the tunnel.
 
 ```sh
-k8scmdr cluster connect dev
+k8scmdr cluster connect dev    # runs until Ctrl-C, and prints:
 #   Sandboxes  http://<name>.dev.localhost:8080  →  <name>.dev.<zone>
 #   Registry   push localhost:5055/<repo>:<tag>
 #              pods pull registry.dev.<zone>/<repo>:<tag>
