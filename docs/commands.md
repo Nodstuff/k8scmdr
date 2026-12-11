@@ -711,7 +711,7 @@ k8scmdr vpn join dev --config alice.conf   # with a config from `vpn invite`
 
 | Flag | Default | |
 |---|---|---|
-| `--config` |  | install this config from `vpn invite` instead of adding a peer |
+| `--config` |  | a config file from vpn invite, to install instead of adding a peer |
 | `--keep-public-api` |  | leave the cluster's public API endpoint open (others still have to join) |
 | `--name` |  | peer name (default &lt;user&gt;-&lt;host&gt;) |
 | `--no-dns` |  | do not write /etc/resolver/&lt;domain&gt; |

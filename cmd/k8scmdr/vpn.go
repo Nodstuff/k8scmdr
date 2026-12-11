@@ -157,7 +157,7 @@ func newVPNJoin() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&o.config, "config", "", "install this config from `vpn invite` instead of adding a peer")
+	cmd.Flags().StringVar(&o.config, "config", "", "a config file from vpn invite, to install instead of adding a peer")
 	cmd.Flags().StringVar(&o.name, "name", "", "peer name (default <user>-<host>)")
 	cmd.Flags().StringVarP(&o.out, "output", "o", "", "where to write the config (default ~/.config/k8scmdr/wireguard/k8scmdr-CLUSTER.conf)")
 	cmd.Flags().BoolVar(&o.noOpen, "no-open", false, "do not open the config in the WireGuard app")
