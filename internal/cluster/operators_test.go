@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -70,5 +71,21 @@ func TestUpChecksOperatorRemovalBeforeTerraform(t *testing.T) {
 	last := run.applied[len(run.applied)-1]
 	if len(g.checked) != 2 || last["external_secrets"] != false {
 		t.Fatalf("checked %v; vars %v", g.checked, last)
+	}
+}
+
+func TestVarsPodIdentities(t *testing.T) {
+	c := eksCluster()
+	if got := Vars(c)["pod_identities"].([]map[string]any); len(got) != 0 {
+		t.Fatalf("pod_identities = %v without the field, want an empty list", got)
+	}
+	c.Spec.EKS.PodIdentities = []v1alpha1.PodIdentity{{
+		Name: "data", Namespace: "app", ServiceAccount: "reader",
+		S3: v1alpha1.PodIdentityS3{Read: []string{"b1"}},
+	}}
+	got := Vars(c)["pod_identities"].([]map[string]any)
+	want := map[string]any{"name": "data", "namespace": "app", "service_account": "reader", "s3_read": []string{"b1"}, "s3_read_write": []string{}}
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Fatalf("pod_identities = %v, want [%v]", got, want)
 	}
 }

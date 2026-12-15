@@ -249,6 +249,85 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
+                  podIdentities:
+                    description: |-
+                      PodIdentities give workloads AWS access through EKS Pod Identity: an
+                      IAM role per entry, with no keys, that only its one service account
+                      can assume.
+                    items:
+                      description: |-
+                        PodIdentity is an IAM role named k8scmdr-<cluster>-<name>, assumed by one
+                        service account. Anyone who can make that service account in its
+                        namespace gets the role.
+                      properties:
+                        name:
+                          maxLength: 32
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        namespace:
+                          description: Namespace of the service account; not one of
+                            the platform's own.
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                          x-kubernetes-validations:
+                          - message: the platform's own namespaces (kube-*, k8scmdr-*,
+                              cert-manager, cnpg-system, external-secrets, envoy-gateway-system,
+                              portus-system) cannot have a pod identity
+                            rule: '!self.startsWith(''kube-'') && !self.startsWith(''k8scmdr-'')
+                              && !(self in [''cert-manager'', ''cnpg-system'', ''external-secrets'',
+                              ''envoy-gateway-system'', ''portus-system''])'
+                        s3:
+                          description: S3 is the only access a pod identity can have.
+                          properties:
+                            read:
+                              description: Read lists and gets objects.
+                              items:
+                                pattern: ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
+                                type: string
+                              maxItems: 20
+                              type: array
+                              x-kubernetes-list-type: set
+                              x-kubernetes-validations:
+                              - message: k8scmdr's state buckets cannot be given to
+                                  a pod
+                                rule: self.all(b, !b.startsWith('k8scmdr-state-'))
+                            readWrite:
+                              description: ReadWrite also puts and deletes objects.
+                              items:
+                                pattern: ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
+                                type: string
+                              maxItems: 20
+                              type: array
+                              x-kubernetes-list-type: set
+                              x-kubernetes-validations:
+                              - message: k8scmdr's state buckets cannot be given to
+                                  a pod
+                                rule: self.all(b, !b.startsWith('k8scmdr-state-'))
+                          type: object
+                          x-kubernetes-validations:
+                          - message: name at least one bucket in read or readWrite
+                            rule: '(has(self.read) ? size(self.read) : 0) + (has(self.readWrite)
+                              ? size(self.readWrite) : 0) > 0'
+                        serviceAccount:
+                          maxLength: 253
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                          type: string
+                      required:
+                      - name
+                      - namespace
+                      - s3
+                      - serviceAccount
+                      type: object
+                    maxItems: 20
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                    x-kubernetes-validations:
+                    - message: a service account can have only one pod identity
+                      rule: self.all(a, self.exists_one(b, b.namespace == a.namespace
+                        && b.serviceAccount == a.serviceAccount))
                   version:
                     description: Version of Kubernetes, such as "1.37".
                     pattern: ^1\.[0-9]+$

@@ -185,6 +185,55 @@ module "cert_manager_pod_identity" {
   }
 }
 
+# spec.eks.podIdentities: a role per entry that only its one service account
+# can assume, with S3 access to the buckets it names and nothing else. An
+# exact name, not a prefix: a prefix is capped at 38 characters.
+module "pod_identity" {
+  source   = "terraform-aws-modules/eks-pod-identity/aws"
+  version  = "~> 2.0"
+  for_each = { for p in var.pod_identities : p.name => p }
+
+  name            = "${local.aws_name}-${each.key}"
+  use_name_prefix = false
+
+  # Only EKS acting for this cluster may assume it (confused deputy).
+  trust_policy_conditions = [
+    { test = "StringEquals", variable = "aws:SourceAccount", values = [var.account_id] },
+    { test = "ArnEquals", variable = "aws:SourceArn", values = [module.eks.cluster_arn] },
+  ]
+
+  attach_custom_policy = true
+  policy_statements = concat(
+    [
+      {
+        sid       = "ListBuckets"
+        actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
+        resources = [for b in concat(each.value.s3_read, each.value.s3_read_write) : "arn:aws:s3:::${b}"]
+      },
+      {
+        sid       = "ReadObjects"
+        actions   = ["s3:GetObject"]
+        resources = [for b in concat(each.value.s3_read, each.value.s3_read_write) : "arn:aws:s3:::${b}/*"]
+      },
+    ],
+    length(each.value.s3_read_write) == 0 ? [] : [
+      {
+        sid       = "WriteObjects"
+        actions   = ["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+        resources = [for b in each.value.s3_read_write : "arn:aws:s3:::${b}/*"]
+      },
+    ],
+  )
+
+  associations = {
+    (each.key) = {
+      cluster_name    = module.eks.cluster_name
+      namespace       = each.value.namespace
+      service_account = each.value.service_account
+    }
+  }
+}
+
 # spec.operators.externalSecrets: external-secrets reads this cluster's
 # secrets and parameters, and nothing else in the account, through EKS Pod
 # Identity (no keys, no OIDC provider). Only names k8scmdr/<cluster>/… are

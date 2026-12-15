@@ -89,6 +89,18 @@ variable "external_secrets" {
   default     = false
 }
 
+variable "pod_identities" {
+  description = "spec.eks.podIdentities: an IAM role and Pod Identity association per entry, with S3 access to the named buckets only."
+  type = list(object({
+    name            = string
+    namespace       = string
+    service_account = string
+    s3_read         = list(string)
+    s3_read_write   = list(string)
+  }))
+  default = []
+}
+
 variable "access_roles" {
   description = "IAM role ARNs, besides the creator's, that reach the cluster's API (spec.access.roles)."
   type        = list(string)

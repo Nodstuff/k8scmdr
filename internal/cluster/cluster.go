@@ -408,7 +408,30 @@ func Vars(c *v1alpha1.Cluster) map[string]any {
 		"owner":                        c.Spec.Owner,
 		"hosted_zone_id":               c.Status.HostedZoneID,
 		"external_secrets":             c.Spec.Operators != nil && c.Spec.Operators.ExternalSecrets != nil,
+		"pod_identities":               podIdentities(c.Spec.EKS.PodIdentities),
 	}
+}
+
+func podIdentities(ps []v1alpha1.PodIdentity) []map[string]any {
+	out := make([]map[string]any, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, map[string]any{
+			"name":            p.Name,
+			"namespace":       p.Namespace,
+			"service_account": p.ServiceAccount,
+			"s3_read":         nonNil(p.S3.Read),
+			"s3_read_write":   nonNil(p.S3.ReadWrite),
+		})
+	}
+	return out
+}
+
+// nonNil keeps Terraform from seeing null for an empty list.
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 // removesOperator is whether next turns off an operator prev has on.

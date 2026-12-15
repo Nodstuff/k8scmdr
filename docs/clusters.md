@@ -227,6 +227,33 @@ installs do not count.
 operators can still finalize them. CloudNativePG's volumes go with their
 clusters, and then with the rest of the cluster's volumes.
 
+## AWS access for workloads
+
+`spec.eks.podIdentities` gives a workload S3 access through EKS Pod Identity,
+with no keys in the cluster. Each entry is one IAM role,
+`k8scmdr-<cluster>-<name>`, that only its one service account can assume:
+
+```yaml
+spec:
+  eks:
+    podIdentities:
+      - name: app-data
+        namespace: app
+        serviceAccount: app-data
+        s3:
+          read: [example-sample-data]       # list and get
+          readWrite: [example-ci-cache]     # also put and delete
+```
+
+- S3 is the only access a role can have, and only on the buckets it names.
+- Anyone who can create that service account in that namespace gets the role.
+  The platform's own namespaces are refused, and so are k8scmdr's state buckets.
+- A service account can have only one pod identity.
+- The AWS SDKs find the credentials on their own: the pod gets
+  `AWS_CONTAINER_CREDENTIALS_FULL_URI`. Restart pods that were already
+  running when the association was made.
+- Remove an entry and run `cluster up` to delete its role.
+
 ## Gateway
 
 A cluster runs at most one Gateway API implementation, and starts with none:

@@ -94,6 +94,54 @@ type EKSSpec struct {
 	// +listType=map
 	// +listMapKey=name
 	NodeGroups []NodeGroup `json:"nodeGroups"`
+	// PodIdentities give workloads AWS access through EKS Pod Identity: an
+	// IAM role per entry, with no keys, that only its one service account
+	// can assume.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, b.namespace == a.namespace && b.serviceAccount == a.serviceAccount))",message="a service account can have only one pod identity"
+	PodIdentities []PodIdentity `json:"podIdentities,omitempty"`
+}
+
+// PodIdentity is an IAM role named k8scmdr-<cluster>-<name>, assumed by one
+// service account. Anyone who can make that service account in its
+// namespace gets the role.
+type PodIdentity struct {
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=32
+	Name string `json:"name"`
+	// Namespace of the service account; not one of the platform's own.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:XValidation:rule="!self.startsWith('kube-') && !self.startsWith('k8scmdr-') && !(self in ['cert-manager', 'cnpg-system', 'external-secrets', 'envoy-gateway-system', 'portus-system'])",message="the platform's own namespaces (kube-*, k8scmdr-*, cert-manager, cnpg-system, external-secrets, envoy-gateway-system, portus-system) cannot have a pod identity"
+	Namespace string `json:"namespace"`
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=253
+	ServiceAccount string `json:"serviceAccount"`
+	// S3 is the only access a pod identity can have.
+	S3 PodIdentityS3 `json:"s3"`
+}
+
+// PodIdentityS3 names the buckets a pod identity may use, and nothing else.
+//
+// +kubebuilder:validation:XValidation:rule="(has(self.read) ? size(self.read) : 0) + (has(self.readWrite) ? size(self.readWrite) : 0) > 0",message="name at least one bucket in read or readWrite"
+type PodIdentityS3 struct {
+	// Read lists and gets objects.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`
+	// +kubebuilder:validation:XValidation:rule="self.all(b, !b.startsWith('k8scmdr-state-'))",message="k8scmdr's state buckets cannot be given to a pod"
+	Read []string `json:"read,omitempty"`
+	// ReadWrite also puts and deletes objects.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`
+	// +kubebuilder:validation:XValidation:rule="self.all(b, !b.startsWith('k8scmdr-state-'))",message="k8scmdr's state buckets cannot be given to a pod"
+	ReadWrite []string `json:"readWrite,omitempty"`
 }
 
 // ExistingSpec adopts a cluster k8scmdr did not create.
