@@ -76,6 +76,11 @@ type Release struct {
 	OwnedOnly bool
 }
 
+// Helm names its server-side-apply field manager after the running binary
+// unless told otherwise, so a k8scmdr binary under another file name would
+// conflict with every field earlier runs applied.
+func init() { kube.ManagedFieldsManager = "k8scmdr" }
+
 // ManagedLabel marks the Helm releases k8scmdr installed, in the release's
 // metadata (the labels on its storage Secret).
 const ManagedLabel = "k8scmdr.dev/managed"
