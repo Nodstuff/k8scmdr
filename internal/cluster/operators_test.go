@@ -89,3 +89,14 @@ func TestVarsPodIdentities(t *testing.T) {
 		t.Fatalf("pod_identities = %v, want [%v]", got, want)
 	}
 }
+
+// Absent must reach Terraform as 0, which leaves existing groups' launch
+// templates, and so their nodes, alone.
+func TestVarsDiskSize(t *testing.T) {
+	c := eksCluster()
+	c.Spec.EKS.NodeGroups = []v1alpha1.NodeGroup{{Name: "a"}, {Name: "b", DiskSize: 100}}
+	groups := Vars(c)["node_groups"].([]map[string]any)
+	if groups[0]["disk_size"] != int32(0) || groups[1]["disk_size"] != int32(100) {
+		t.Fatalf("disk_size = %v and %v, want 0 and 100", groups[0]["disk_size"], groups[1]["disk_size"])
+	}
+}

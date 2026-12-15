@@ -48,6 +48,7 @@ variable "node_groups" {
     max            = number
     spot           = bool
     zones          = number
+    disk_size      = optional(number, 0) # GiB; 0 keeps the AMI's root volume
   }))
 }
 

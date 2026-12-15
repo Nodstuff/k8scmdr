@@ -50,6 +50,10 @@ type Manager struct {
 	// cluster's instances with these tags, before anything is recorded.
 	Preflight func(ctx context.Context, c *v1alpha1.Cluster) error
 
+	// ResizeNodeGroups, if set, moves each existing node group's desired
+	// size into its spec's min..max before Terraform runs, which ignores it.
+	ResizeNodeGroups func(ctx context.Context, c *v1alpha1.Cluster, log io.Writer) error
+
 	// LookupZone returns the public Route53 zone ID for a DNS name, or ""
 	// if there is none yet. Nil skips TLS.
 	LookupZone func(ctx context.Context, zone string) (string, error)
@@ -194,6 +198,11 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 		return nil, err
 	}
 
+	if m.ResizeNodeGroups != nil && prev != nil {
+		if err := m.ResizeNodeGroups(ctx, c, m.log()); err != nil {
+			return nil, err
+		}
+	}
 	out, err := m.runner(c.Name).Apply(ctx, Vars(c))
 	if err != nil {
 		c.Status.Phase = "Degraded"
@@ -385,6 +394,7 @@ func Vars(c *v1alpha1.Cluster) map[string]any {
 			"max":            g.Max,
 			"spot":           g.Spot,
 			"zones":          max(g.Zones, 1),
+			"disk_size":      g.DiskSize,
 		})
 	}
 	var allow []string

@@ -450,6 +450,7 @@ func newManager(ctx context.Context, log io.Writer) (*cluster.Manager, error) {
 		Preflight:         cluster.PreflightEC2(awsCfg),
 		LookupZone:        cluster.ZoneFromRoute53(route53.NewFromConfig(awsCfg)),
 		LoadBalancersGone: cluster.LoadBalancersFromAWS(awsCfg),
+		ResizeNodeGroups:  cluster.NodeGroupsFromEKS(awsCfg),
 		Platform:          platformFor(cfg, cacheDir, log),
 		PublicIP:          cluster.PublicIPFromAWS,
 		StateBucket:       cfg.State.Bucket,

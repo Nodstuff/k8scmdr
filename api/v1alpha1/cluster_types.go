@@ -81,6 +81,13 @@ type NodeGroup struct {
 	// +kubebuilder:validation:Maximum=2
 	// +optional
 	Zones int32 `json:"zones,omitempty"`
+	// DiskSize is each node's root volume in GiB (gp3). Absent keeps the
+	// AMI's 20 GiB, which CI-style work (images, Nix stores, caches) fills.
+	// Changing it replaces the group's nodes one at a time.
+	// +kubebuilder:validation:Minimum=20
+	// +kubebuilder:validation:Maximum=2000
+	// +optional
+	DiskSize int32 `json:"diskSize,omitempty"`
 }
 
 // EKSSpec describes an EKS cluster k8scmdr creates.

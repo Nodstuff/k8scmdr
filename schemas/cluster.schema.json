@@ -223,6 +223,13 @@
                 "additionalProperties": false,
                 "description": "NodeGroup is one EKS managed node group. Instance types must be Graviton.",
                 "properties": {
+                  "diskSize": {
+                    "description": "DiskSize is each node's root volume in GiB (gp3). Absent keeps the\nAMI's 20 GiB, which CI-style work (images, Nix stores, caches) fills.\nChanging it replaces the group's nodes one at a time.",
+                    "format": "int32",
+                    "maximum": 2000,
+                    "minimum": 20,
+                    "type": "integer"
+                  },
                   "instanceTypes": {
                     "description": "InstanceTypes are arm64 Graviton types, such as m8g.xlarge.",
                     "items": {

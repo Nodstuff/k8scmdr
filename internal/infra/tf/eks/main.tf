@@ -139,6 +139,20 @@ module "eks" {
       max_size       = ng.max
       desired_size   = ng.min
 
+      # Only set when asked: an empty map leaves the launch template as it
+      # was, so existing groups are not replaced.
+      block_device_mappings = ng.disk_size == 0 ? {} : {
+        xvda = {
+          device_name = "/dev/xvda"
+          ebs = {
+            volume_size           = ng.disk_size
+            volume_type           = "gp3"
+            encrypted             = true
+            delete_on_termination = true
+          }
+        }
+      }
+
       # default_tags never reach a launch template's tag_specifications, so
       # without this the instances, volumes and ENIs would be untagged.
       launch_template_tags = local.tags

@@ -96,6 +96,24 @@ made there. Give your workloads a required pod anti-affinity or a topology
 spread across `topology.kubernetes.io/zone`; a preferred one lets every
 replica land on one node.
 
+### Node group size and disk
+
+k8scmdr installs no node autoscaler: a group runs `min` nodes, and `max` is
+a ceiling for later. Raise `min` and run `cluster up` to add nodes; k8scmdr
+resizes the group through EKS before Terraform runs, because Terraform leaves
+a group's current size alone once it exists.
+
+Nodes get the AMI's 20 GiB root volume. Work that pulls many images or keeps
+build caches (CI runners, Nix) fills that, and Kubernetes then stops
+scheduling on the node (`disk-pressure`). Give such a group more:
+
+```yaml
+nodeGroups:
+  - { name: runners, instanceTypes: [c8g.4xlarge], min: 4, max: 6, diskSize: 100 }   # GiB, gp3
+```
+
+Changing `diskSize` replaces the group's nodes one at a time.
+
 ### Teardown
 
 `cluster down` takes things apart in the order that leaves nothing behind:
