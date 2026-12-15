@@ -449,9 +449,9 @@ func newManager(ctx context.Context, log io.Writer) (*cluster.Manager, error) {
 		RequiredTags:      cfg.RequiredTags,
 		Preflight:         cluster.PreflightEC2(awsCfg),
 		LookupZone:        cluster.ZoneFromRoute53(route53.NewFromConfig(awsCfg)),
-		LoadBalancersGone: cluster.LoadBalancersFromAWS(awsCfg),
 		ResizeNodeGroups:  cluster.NodeGroupsFromEKS(awsCfg),
-		Platform:          platformFor(cfg, cacheDir, log),
+		LoadBalancersGone: cluster.LoadBalancersFromAWS(awsCfg),
+		Platform:          platformFor(cfg, cacheDir, log, route53.NewFromConfig(awsCfg)),
 		PublicIP:          cluster.PublicIPFromAWS,
 		StateBucket:       cfg.State.Bucket,
 		StateRegion:       cfg.State.Region,
@@ -462,8 +462,11 @@ func newManager(ctx context.Context, log io.Writer) (*cluster.Manager, error) {
 	}, nil
 }
 
-func platformFor(cfg *config.Config, cacheDir string, log io.Writer) withReaper {
-	return withReaper{core.Platform{ForClusters: platform.ForClusters{CacheDir: cacheDir, Log: log, ACMEEmail: cfg.ACME.Email, ACMEStaging: cfg.ACME.Staging}}}
+func platformFor(cfg *config.Config, cacheDir string, log io.Writer, dns *route53.Client) withReaper {
+	return withReaper{core.Platform{ForClusters: platform.ForClusters{
+		CacheDir: cacheDir, Log: log, ACMEEmail: cfg.ACME.Email, ACMEStaging: cfg.ACME.Staging,
+		Records: platform.Route53Records{Client: dns},
+	}}}
 }
 
 // withReaper installs the platform and core, then the reaper, which

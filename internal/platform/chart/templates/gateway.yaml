@@ -124,4 +124,66 @@ spec:
   targetRef: { group: gateway.networking.k8s.io, kind: HTTPRoute, name: registry }
   maxBytes: {{ int64 .Values.gateway.registryMaxBytes }}
 {{- end }}
+{{- with .Values.gateway.public }}
+{{- if and .enabled (not $envoy) $.Values.tls.enabled }}
+---
+# spec.gateway.public: the only way in from the internet. One listener per
+# public name, each taking routes from its own namespaces only, so nothing
+# on "sandboxes" can be reached through it.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: public
+  namespace: {{ $.Release.Namespace }}
+spec:
+  gatewayClassName: portus-gateway
+  listeners:
+    {{- range .hostnames }}
+    - name: {{ printf "https-%s" .name | quote }}
+      protocol: HTTPS
+      port: 443
+      hostname: {{ printf "%s.%s" .name $domain | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: wildcard-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: {{ toJson .namespaces }}
+    {{- end }}
+---
+# The public Gateway's own data plane, behind an internet-facing NLB. TCP
+# only: TLS ends at the data plane, with the cluster's wildcard certificate.
+apiVersion: v1
+kind: Service
+metadata:
+  name: k8scmdr-public-gateway
+  namespace: {{ $.Release.Namespace }}
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: nlb
+    # Only nodes running a data plane pod are targets (Local, below).
+    service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
+    {{- with .tags }}
+    service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags: {{ . | quote }}
+    {{- end }}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  {{- with .sourceRanges }}
+  loadBalancerSourceRanges: {{ toJson . }}
+  {{- end }}
+  selector:
+    app.kubernetes.io/managed-by: portus-gateway
+    app.kubernetes.io/component: dataplane
+    gateway.portus.dev/name: public
+    gateway.portus.dev/namespace: {{ $.Release.Namespace }}
+  ports:
+    - { name: tcp-443, port: 443, targetPort: 443, protocol: TCP }
+{{- end }}
+{{- end }}
 {{- end }}

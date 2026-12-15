@@ -56,6 +56,13 @@ const (
 	portusNamespace = "portus-system"
 )
 
+// PublicGateway is the Gateway in Namespace that spec.gateway.public's
+// routes attach to, and PublicService the load balancer in front of it.
+const (
+	PublicGateway = "public"
+	PublicService = "k8scmdr-public-gateway"
+)
+
 // DefaultGateway is what a sandbox gets on a cluster with no gateway when
 // its Project names none.
 const DefaultGateway = v1alpha1.GatewayPortus
@@ -74,6 +81,11 @@ type GatewayOptions struct {
 	// ClientCA makes the HTTPS listener ask for client certificates,
 	// trusting ClientCAConfigMap.
 	ClientCA bool
+	// Public, if set, is spec.gateway.public: the Gateway PublicGateway and
+	// its internet-facing load balancer.
+	Public *v1alpha1.PublicGateway
+	// Tags go on the public load balancer, as k=v,k=v.
+	Tags string
 }
 
 // GatewayFor is impl with the versions c's spec pins, or this k8scmdr's.
@@ -90,6 +102,7 @@ func GatewayFor(c *v1alpha1.Cluster, impl v1alpha1.GatewayImplementation) Gatewa
 		}
 	}
 	g.ClientCA = spec.ClientCertificates != nil
+	g.Public = spec.Public
 	switch impl {
 	case v1alpha1.GatewayPortus:
 		g.Version = PortusVersion
@@ -121,6 +134,9 @@ func (g GatewayOptions) validate() error {
 	}
 	if g.ClientCA && g.Implementation != v1alpha1.GatewayPortus {
 		return fmt.Errorf("spec.gateway.clientCertificates needs the Portus gateway, not %s", g.Implementation)
+	}
+	if g.Public != nil && g.Implementation != v1alpha1.GatewayPortus {
+		return fmt.Errorf("spec.gateway.public needs the Portus gateway, not %s", g.Implementation)
 	}
 	// "-0" is the lowest pre-release, so 0.7.0-rc.1 qualifies.
 	if g.IDP && semver.Compare(semverOf(g.Version), "v0.7.0-0") < 0 {
@@ -245,7 +261,26 @@ func (g GatewayOptions) values() map[string]any {
 		"aiGateway":       ai,
 		"portusNamespace": portusNamespace,
 		"clientCA":        g.ClientCA,
+		"public":          g.publicValues(),
 	}
+}
+
+// publicValues are the platform chart's gateway.public values. Always set,
+// so removing public from the spec removes the Gateway and load balancer.
+func (g GatewayOptions) publicValues() map[string]any {
+	p := g.Public
+	if p == nil {
+		return map[string]any{"enabled": false}
+	}
+	hosts := make([]any, 0, len(p.Hostnames))
+	for _, h := range p.Hostnames {
+		hosts = append(hosts, map[string]any{"name": h.Name, "namespaces": h.Namespaces})
+	}
+	ranges := p.SourceRanges
+	if ranges == nil {
+		ranges = []string{}
+	}
+	return map[string]any{"enabled": true, "hostnames": hosts, "sourceRanges": ranges, "tags": g.Tags}
 }
 
 // gatewayAPIURL is the release manifest for version and channel.

@@ -332,6 +332,10 @@ type ClusterStatus struct {
 	// it is empty the cluster has no wildcard certificate.
 	// +optional
 	HostedZoneID string `json:"hostedZoneID,omitempty"`
+	// PublicRecords are the DNS names k8scmdr created in HostedZoneID for
+	// spec.gateway.public, so it removes only its own.
+	// +optional
+	PublicRecords []string `json:"publicRecords,omitempty"`
 	// State is where the Terraform state and this record live.
 	// +optional
 	State string `json:"state,omitempty"`
@@ -405,11 +409,46 @@ type GatewaySpec struct {
 	// +optional
 	ClientCertificates *ClientCertificates `json:"clientCertificates,omitempty"`
 
+	// Public serves chosen hostnames to the internet, without the VPN. They
+	// get a second Gateway, "public" in k8scmdr-system, behind its own
+	// internet-facing load balancer, and public DNS records. Only HTTPRoutes
+	// that attach to that Gateway are reachable from outside; everything on
+	// "sandboxes" stays private. Portus only, with TLS. Off when absent.
+	// +optional
+	Public *PublicGateway `json:"public,omitempty"`
+
 	// API is the Gateway API CRD release k8scmdr installs before the
 	// controller. Empty: for Portus, the release this k8scmdr pins; for
 	// Envoy, the CRDs its chart bundles.
 	// +optional
 	API *GatewayAPISpec `json:"api,omitempty"`
+}
+
+// PublicGateway lists what the internet may reach.
+type PublicGateway struct {
+	// Hostnames are the names served publicly, each with the namespaces
+	// whose HTTPRoutes may claim it. A route there decides which paths are
+	// public; the app behind it decides who may use them.
+	// +kubebuilder:validation:MinItems=1
+	Hostnames []PublicHostname `json:"hostnames"`
+
+	// SourceRanges, if set, are the only client CIDRs the load balancer
+	// accepts. Empty: anyone.
+	// +optional
+	SourceRanges []string `json:"sourceRanges,omitempty"`
+}
+
+// PublicHostname is one public name under <cluster>.<zone>.
+type PublicHostname struct {
+	// Name is the first label: "shop" serves shop.<cluster>.<zone>.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
+
+	// Namespaces may attach HTTPRoutes for this name to the public Gateway.
+	// No other namespace can.
+	// +kubebuilder:validation:MinItems=1
+	Namespaces []string `json:"namespaces"`
 }
 
 // ClientCertificates is the HTTPS listener's check of client certificates.

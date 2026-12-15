@@ -16,6 +16,14 @@ gateway:
   # Ask HTTPS clients for a certificate, trusting the ConfigMap
   # k8scmdr-client-ca; Portus only.
   clientCA: false
+  # spec.gateway.public: the Gateway "public" and its internet-facing NLB,
+  # with a listener per hostname ({name, namespaces}). Portus with TLS only.
+  public:
+    enabled: false
+    hostnames: []
+    sourceRanges: []
+    # AWS tags for the load balancer, as k=v,k=v.
+    tags: ""
   # Portus's AI gateway: when on, a NetworkPolicy admits only the data
   # planes, Portus's pods and ledgerClients (namespaces) to the ledger.
   aiGateway:

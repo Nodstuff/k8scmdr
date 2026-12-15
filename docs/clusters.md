@@ -431,6 +431,41 @@ spec:
 - **It needs Portus and HTTPS** (`spec.dns`). Removing it turns it off on
   the next `cluster up` and deletes the copy.
 
+### Public hostnames
+
+Everything on the cluster is private by default: reachable over the VPN or
+`connect`, and nowhere else. To let people without either reach one app,
+name its hostnames and the namespaces whose routes may serve them:
+
+```yaml
+spec:
+  gateway:
+    implementation: portus
+    public:
+      hostnames:
+        - name: shop                 # shop.<cluster>.<zone>
+          namespaces: [shop]
+      sourceRanges: []               # optional: only these client CIDRs
+```
+
+- **A second Gateway, `public` in `k8scmdr-system`,** gets its own Portus
+  data plane behind an internet-facing NLB. Only HTTPRoutes attached to it
+  (`parentRefs: [{name: public, namespace: k8scmdr-system}]`) are reachable
+  from outside. Routes on `sandboxes` stay private, even for the same
+  hostname, so you choose path by path what is public.
+- **Each hostname has its own listener,** which takes routes only from the
+  namespaces listed for it.
+- **k8scmdr adds a CNAME** for each name in the cluster's public zone,
+  pointing at the NLB, and removes the ones it made when a name is dropped or
+  the cluster goes down. It lists them in `status.publicRecords`. VPN users and
+  pods still reach the private gateway: their DNS answers before the public
+  zone does.
+- **Nothing authenticates for you.** The public route reaches the app as it
+  is. Expose only an app that signs people in itself, and only the paths it
+  needs, including its sign-in flow's.
+- **It needs Portus and HTTPS** (`spec.dns`). Removing `public` removes the
+  Gateway, the NLB and the records on the next `cluster up`.
+
 ### Apps outside sandboxes
 
 The shared Gateway is the only way in, for sandboxes and for anything you

@@ -134,13 +134,9 @@ func Components(o Options) []Component {
 		}
 	}
 	if v := o.VPN; v != nil {
-		var tags []string
-		for _, k := range slices.Sorted(maps.Keys(v.Tags)) {
-			tags = append(tags, k+"="+v.Tags[k])
-		}
 		own["vpn"] = map[string]any{
 			"enabled": true, "port": v.Port, "address": v.Address, "cidr": v.CIDR,
-			"sourceRanges": v.SourceRanges, "tags": strings.Join(tags, ","),
+			"sourceRanges": v.SourceRanges, "tags": tagString(v.Tags),
 			"interfaceVersion": vpn.InterfaceVersion,
 		}
 	}
@@ -182,6 +178,15 @@ func Components(o Options) []Component {
 			Values:    own,
 		},
 	})
+}
+
+// tagString is tags as the AWS load balancer annotation wants them: k=v,k=v.
+func tagString(tags map[string]string) string {
+	var kv []string
+	for _, k := range slices.Sorted(maps.Keys(tags)) {
+		kv = append(kv, k+"="+tags[k])
+	}
+	return strings.Join(kv, ",")
 }
 
 // zotConfig keeps images on the volume and collects garbage; there is no
@@ -265,6 +270,9 @@ type ForClusters struct {
 	Log         io.Writer
 	ACMEEmail   string
 	ACMEStaging bool
+	// Records keeps spec.gateway.public's DNS records; needed only by a
+	// cluster that has or had public names.
+	Records Records
 }
 
 // Installer is the Helm installer for the cluster behind kubeconfig.
@@ -320,6 +328,9 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 		if err := o.Gateway.validate(); err != nil {
 			return err
 		}
+		if c.Spec.AWS != nil {
+			o.Gateway.Tags = tagString(c.Spec.AWS.Tags)
+		}
 		if v := o.Gateway.APIVersion; v != "" {
 			if err := f.applyGatewayAPI(ctx, kubeconfig, v, o.Gateway.APIChannel); err != nil {
 				return fmt.Errorf("the Gateway API %s %s CRDs: %w", v, o.Gateway.APIChannel, err)
@@ -352,6 +363,9 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 	}
 	if o.Gateway.ClientCA && o.TLS == nil {
 		return errors.New("spec.gateway.clientCertificates needs HTTPS, and the cluster has no certificate: give it spec.dns")
+	}
+	if o.Gateway.Public != nil && o.TLS == nil {
+		return errors.New("spec.gateway.public needs HTTPS and a public DNS zone, and the cluster has neither: give it spec.dns")
 	}
 	if impl != "" {
 		// Before the Gateway that refers to it: Portus stops serving
@@ -421,7 +435,7 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 		return err
 	}
 	fmt.Fprintf(f.log(), "platform: *.%s resolves to the gateway (%s)\n", domain, time.Since(start).Round(time.Second))
-	return nil
+	return f.syncPublicDNS(ctx, k, c, 5*time.Minute)
 }
 
 // applyGatewayAPI applies the Gateway API CRDs before the controller
@@ -501,7 +515,18 @@ func ensureVPN(ctx context.Context, kubeconfig string, v *v1alpha1.VPNSpec) (*VP
 }
 
 // Teardown empties c before destroy.
-func (f ForClusters) Teardown(ctx context.Context, _ *v1alpha1.Cluster, kubeconfig string) error {
+func (f ForClusters) Teardown(ctx context.Context, c *v1alpha1.Cluster, kubeconfig string) error {
+	// Before the load balancer goes, so no name points at an address AWS
+	// may hand to someone else.
+	if len(c.Status.PublicRecords) > 0 {
+		if f.Records == nil {
+			return errors.New("no DNS client to remove spec.gateway.public's records")
+		}
+		if err := f.Records.Sync(ctx, c.Status.HostedZoneID, nil, c.Status.PublicRecords); err != nil {
+			return fmt.Errorf("public DNS records: %w", err)
+		}
+		c.Status.PublicRecords = nil
+	}
 	return f.Installer(kubeconfig).Teardown(ctx)
 }
 
