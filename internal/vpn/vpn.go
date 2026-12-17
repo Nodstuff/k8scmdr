@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,10 +35,12 @@ const (
 	ListenPort = 51820
 	// MTU is the tunnel's, WireGuard's usual: 1500 less its overhead.
 	MTU = 1420
-	// InterfaceVersion changes whenever the server's [Interface] settings
+	// interfaceVersion changes whenever the server's [Interface] settings
 	// do; the pod restarts to apply them (wg syncconf only reloads peers).
-	InterfaceVersion = "2"
+	interfaceVersion = "3"
 	podSelector      = "app.kubernetes.io/name=k8scmdr-vpn"
+	// gatewayKey is the Secret's key for Server.Gateway.
+	gatewayKey = "gateway"
 )
 
 // Peer is one laptop. Only its public key is kept; the private key never
@@ -57,11 +60,23 @@ type Server struct {
 	// CIDR is the client network, such as 10.99.0.0/24. The server is its
 	// first address.
 	CIDR string
+	// Gateway is the gateway's ClusterIP, the one address limited peers
+	// reach besides the tunnel's DNS. Ensure records it. Empty: no gateway
+	// yet, and limited peers reach only DNS.
+	Gateway string
 }
 
 type state struct {
 	privateKey string
+	gateway    string
 	peers      []Peer
+}
+
+// limitedPeers is peers.json once a limited peer exists. It is an object,
+// not the plain list, so a k8scmdr that predates limits fails to read it
+// instead of rewriting the server's config without them.
+type limitedPeers struct {
+	Peers []Peer `json:"peers"`
 }
 
 // NewKey returns a WireGuard private key and its public key, base64.
@@ -108,8 +123,60 @@ func (s *Server) ServerAddress() (netip.Prefix, error) {
 	return netip.PrefixFrom(p.Addr().Next(), p.Bits()), nil
 }
 
-// Ensure creates the server key if there is none and rewrites wg0.conf. It
-// returns the server's public key.
+// limitedRange is the upper half of the client network. The server's
+// firewall limits every address in it, so a peer's address alone says
+// whether it is limited.
+func (s *Server) limitedRange() (netip.Prefix, error) {
+	p, err := s.prefix()
+	if err != nil {
+		return p, err
+	}
+	a := p.Addr().As4()
+	bit := p.Bits() // the first host bit, set in the upper half
+	a[bit/8] |= 0x80 >> (bit % 8)
+	return netip.PrefixFrom(netip.AddrFrom4(a), bit+1), nil
+}
+
+// Limited reports whether the server limits p to DNS and the gateway.
+func (s *Server) Limited(p Peer) (bool, error) {
+	r, err := s.limitedRange()
+	if err != nil {
+		return false, err
+	}
+	a, err := netip.ParseAddr(p.Address)
+	if err != nil {
+		return false, fmt.Errorf("peer %s: %w", p.Name, err)
+	}
+	return r.Contains(a), nil
+}
+
+// InterfaceVersion identifies the [Interface] settings Ensure writes,
+// the gateway in the firewall included.
+func (s *Server) InterfaceVersion() string {
+	if s.Gateway == "" {
+		return interfaceVersion
+	}
+	return interfaceVersion + "-" + s.Gateway
+}
+
+// LimitsEnforced returns an error unless the running server limits the
+// limited range and lets it reach s.Gateway.
+func (s *Server) LimitsEnforced(ctx context.Context) error {
+	if s.Gateway == "" {
+		return errors.New("the cluster has no gateway yet, so a limited peer would reach nothing")
+	}
+	d, err := s.Kube.AppsV1().Deployments(s.Namespace).Get(ctx, ServiceName, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if d.Spec.Template.Annotations[InterfaceAnnotation] != s.InterfaceVersion() || !rolledOut(d) {
+		return errors.New("the VPN server does not enforce peer limits yet; run `k8scmdr cluster bootstrap` for this cluster (it restarts the VPN)")
+	}
+	return nil
+}
+
+// Ensure creates the server key if there is none, records s.Gateway and
+// rewrites wg0.conf. It returns the server's public key.
 func (s *Server) Ensure(ctx context.Context) (string, error) {
 	var pub string
 	err := s.update(ctx, func(st *state) error {
@@ -120,6 +187,7 @@ func (s *Server) Ensure(ctx context.Context) (string, error) {
 			}
 			st.privateKey = priv
 		}
+		st.gateway = s.Gateway
 		var err error
 		pub, err = PublicKey(st.privateKey)
 		return err
@@ -128,8 +196,9 @@ func (s *Server) Ensure(ctx context.Context) (string, error) {
 }
 
 // AddPeer adds a peer, or replaces the one with the same name, keeping its
-// address. It returns the peer and the server's public key.
-func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string) (Peer, string, error) {
+// address. A limited peer reaches only the tunnel's DNS and the gateway;
+// see LimitsEnforced. It returns the peer and the server's public key.
+func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string, limited bool) (Peer, string, error) {
 	var (
 		peer Peer
 		pub  string
@@ -146,6 +215,13 @@ func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string) (Pe
 		used := map[string]bool{}
 		for _, q := range st.peers {
 			if q.Name == name {
+				was, err := s.Limited(q)
+				if err != nil {
+					return err
+				}
+				if was != limited {
+					return fmt.Errorf("peer %s exists with limited=%t; remove it first to change that", name, was)
+				}
 				peer.Address = q.Address
 				continue
 			}
@@ -157,13 +233,17 @@ func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string) (Pe
 		if peer.Address == "" {
 			// .1 is the server; hand out from .2.
 			for a := p.Addr().Next().Next(); p.Contains(a); a = a.Next() {
-				if !used[a.String()] && a.Next().IsValid() && p.Contains(a.Next()) {
+				in, err := s.Limited(Peer{Name: name, Address: a.String()})
+				if err != nil {
+					return err
+				}
+				if in == limited && !used[a.String()] && a.Next().IsValid() && p.Contains(a.Next()) {
 					peer.Address = a.String()
 					break
 				}
 			}
 			if peer.Address == "" {
-				return fmt.Errorf("no addresses left in %s", s.CIDR)
+				return fmt.Errorf("no addresses left in %s for a peer with limited=%t (each kind has half)", s.CIDR, limited)
 			}
 		}
 		st.peers = slices.DeleteFunc(st.peers, func(q Peer) bool { return q.Name == name })
@@ -254,11 +334,11 @@ func (s *Server) update(ctx context.Context, fn func(*state) error) error {
 		if err != nil {
 			return err
 		}
-		peers, err := json.MarshalIndent(st.peers, "", "  ")
+		peers, err := s.encodePeers(st.peers)
 		if err != nil {
 			return err
 		}
-		sec.Data = map[string][]byte{"server.key": []byte(st.privateKey), "peers.json": peers, "wg0.conf": []byte(conf)}
+		sec.Data = map[string][]byte{"server.key": []byte(st.privateKey), "peers.json": peers, "wg0.conf": []byte(conf), gatewayKey: []byte(st.gateway)}
 		if create {
 			_, err = secrets.Create(ctx, sec, metav1.CreateOptions{})
 		} else {
@@ -268,10 +348,31 @@ func (s *Server) update(ctx context.Context, fn func(*state) error) error {
 	})
 }
 
+func (s *Server) encodePeers(peers []Peer) ([]byte, error) {
+	for _, p := range peers {
+		limited, err := s.Limited(p)
+		if err != nil {
+			return nil, err
+		}
+		if limited {
+			return json.MarshalIndent(limitedPeers{Peers: peers}, "", "  ")
+		}
+	}
+	return json.MarshalIndent(peers, "", "  ")
+}
+
 func decode(sec *corev1.Secret) (state, error) {
-	st := state{privateKey: string(sec.Data["server.key"])}
+	st := state{privateKey: string(sec.Data["server.key"]), gateway: string(sec.Data[gatewayKey])}
 	if b := sec.Data["peers.json"]; len(b) > 0 {
-		if err := json.Unmarshal(b, &st.peers); err != nil {
+		var err error
+		if b[0] == '{' {
+			var l limitedPeers
+			err = json.Unmarshal(b, &l)
+			st.peers = l.Peers
+		} else {
+			err = json.Unmarshal(b, &st.peers)
+		}
+		if err != nil {
 			return st, fmt.Errorf("%s peers.json: %w", SecretName, err)
 		}
 	}
@@ -291,15 +392,49 @@ func (s *Server) serverConfig(st state) (string, error) {
 	// cluster services are sized for 9001 bytes and never get through.
 	nat := fmt.Sprintf("iptables -t nat %%[1]s POSTROUTING -s %s -o eth0 -j MASQUERADE; "+
 		"iptables -t mangle %%[1]s FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu", p)
+	limit, err := s.limitRules(addr.Addr(), st.gateway)
+	if err != nil {
+		return "", err
+	}
 	var b strings.Builder
 	// A fixed MTU: wg-quick would derive 8921 from the pod's eth0, and
 	// tunnel packets that size are dropped on the internet.
 	fmt.Fprintf(&b, "[Interface]\nAddress = %s\nListenPort = %d\nMTU = %d\nPrivateKey = %s\n", addr, ListenPort, MTU, st.privateKey)
+	// PreUp, so the limits hold before the first packet, and a rule that
+	// fails to load stops the server rather than leaving peers unlimited.
+	fmt.Fprintf(&b, "PreUp = %s\n", limit)
 	fmt.Fprintf(&b, "PostUp = %s\nPostDown = %s\n", fmt.Sprintf(nat, "-A"), fmt.Sprintf(nat, "-D"))
 	for _, q := range st.peers {
 		fmt.Fprintf(&b, "\n# %s (%s)\n[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\n", q.Name, q.Owner, q.PublicKey, q.Address)
 	}
 	return b.String(), nil
+}
+
+// limitRules is the firewall for the limited range: the tunnel's DNS, the
+// gateway's HTTPS, nothing else. WireGuard drops packets whose source is not
+// the sending peer's own address, so a source range identifies its peers.
+func (s *Server) limitRules(server netip.Addr, gateway string) (string, error) {
+	r, err := s.limitedRange()
+	if err != nil {
+		return "", err
+	}
+	rules := []string{
+		"iptables -N LIMITED",
+		fmt.Sprintf("iptables -A LIMITED -d %s -p udp --dport 53 -j ACCEPT", server),
+		fmt.Sprintf("iptables -A LIMITED -d %s -p tcp --dport 53 -j ACCEPT", server),
+	}
+	if gateway != "" {
+		// The value ends up in a root shell, so only an address gets in.
+		gw, err := netip.ParseAddr(gateway)
+		if err != nil {
+			return "", fmt.Errorf("gateway address: %w", err)
+		}
+		rules = append(rules, fmt.Sprintf("iptables -A LIMITED -d %s -p tcp --dport 443 -j ACCEPT", gw))
+	}
+	rules = append(rules, "iptables -A LIMITED -j DROP",
+		fmt.Sprintf("iptables -I INPUT -i wg0 -s %s -j LIMITED", r),
+		fmt.Sprintf("iptables -I FORWARD -i wg0 -s %s -j LIMITED", r))
+	return strings.Join(rules, " && "), nil
 }
 
 // ClientConfig is a WireGuard config for one peer. routes are the networks
@@ -380,7 +515,7 @@ func ConfigPrivateKey(conf string) string {
 const InterfaceAnnotation = "k8scmdr.dev/vpn-interface"
 
 // ApplyInterface restarts the server when its pod predates the current
-// interface settings (InterfaceVersion), and waits until it runs again.
+// interface settings (s.InterfaceVersion), and waits until it runs again.
 // The Deployment carries the same annotation in the platform chart, so the
 // chart's next upgrade does not restart it a second time. If this machine
 // reaches the API through the tunnel, the connection drops while the pod
@@ -394,10 +529,10 @@ func (s *Server) ApplyInterface(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if d.Spec.Template.Annotations[InterfaceAnnotation] == InterfaceVersion {
+	if d.Spec.Template.Annotations[InterfaceAnnotation] == s.InterfaceVersion() {
 		return false, nil
 	}
-	patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, InterfaceAnnotation, InterfaceVersion)
+	patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, InterfaceAnnotation, s.InterfaceVersion())
 	if _, err := deps.Patch(ctx, ServiceName, types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
 		return false, err
 	}
@@ -406,10 +541,14 @@ func (s *Server) ApplyInterface(ctx context.Context) (bool, error) {
 		if err != nil {
 			return false, nil // the tunnel may be down while the pod restarts
 		}
-		st := d.Status
-		return d.Generation <= st.ObservedGeneration && st.UpdatedReplicas == st.Replicas && st.ReadyReplicas == st.Replicas && st.Replicas > 0, nil
+		return rolledOut(d), nil
 	})
 	return true, err
+}
+
+func rolledOut(d *appsv1.Deployment) bool {
+	st := d.Status
+	return d.Generation <= st.ObservedGeneration && st.UpdatedReplicas == st.Replicas && st.ReadyReplicas == st.Replicas && st.Replicas > 0
 }
 
 // WithDNS adds a DNS line to a ClientConfig, so wg-quick sends every lookup

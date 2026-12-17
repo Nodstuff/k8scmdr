@@ -28,6 +28,53 @@ the tunnel; the rest of your traffic is untouched. The registry is a route on
 the gateway too, so on the VPN you push `registry.<cluster>.<zone>/<repo>:<tag>`
 and pods pull exactly that name.
 
+### Limited peers
+
+`k8scmdr vpn invite dev bob --limited` makes a peer for someone who only
+uses what the cluster serves. The server's firewall lets it reach the
+tunnel's DNS and the gateway's HTTPS port, and drops the rest: the
+Kubernetes API, other Services, pods and nodes. Editing the config does not
+change that.
+
+- Limited peers get addresses from the upper half of `vpn.clientCIDR`,
+  full peers from the lower half. `vpn ls` shows which is which. To change a
+  peer's kind, `vpn remove` it and invite it again. A full peer an earlier
+  k8scmdr put in the upper half becomes limited at the next bootstrap.
+- They still reach every name on the gateway, the registry included, so set
+  `spec.registry.pushAuth` too (see [The registry's login](#the-registrys-login)).
+- A cluster made by an earlier k8scmdr needs `k8scmdr cluster bootstrap`
+  first, which restarts the VPN; the invite says so.
+- Once a cluster has a limited peer, an earlier k8scmdr refuses to bootstrap
+  it or change its peers (`peers.json: cannot unmarshal object`), because it
+  would drop the limits. Upgrade it.
+
+### The registry's login
+
+By default anyone in the cluster or on its VPN can push to the registry, and
+so replace an image a pod runs. To ask for a login to push or delete:
+
+```yaml
+spec:
+  registry:
+    pushAuth:
+      clients:
+        - namespace: hub           # gets a copy of the login
+          secretName: push-login   # default k8scmdr-registry-push
+```
+
+Pulling stays anonymous. k8scmdr generates the login once, in the Secret
+`k8scmdr-registry-push` in `k8scmdr-system`, and copies its `username` and
+`password` to each client namespace. An app that reads them at start needs a
+restart after that. k8scmdr's own
+pushes use it. ko and docker need it once per machine:
+
+```sh
+kubectl -n k8scmdr-system get secret k8scmdr-registry-push -o jsonpath='{.data.password}' |
+  base64 -d | ko login registry.dev.<zone> -u k8scmdr --password-stdin
+```
+
+Turning it on restarts the registry, so pulls fail for a few seconds.
+
 ### The closed API endpoint
 
 Once `join` has a working tunnel, it closes the API's public endpoint

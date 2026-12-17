@@ -51,6 +51,23 @@ func GatewayServiceFQDN(impl v1alpha1.GatewayImplementation) string {
 	return name + "." + ns + ".svc.cluster.local."
 }
 
+// GatewayIP is GatewayService's ClusterIP, or "" when the cluster has no
+// gateway or its Service does not exist yet.
+func GatewayIP(ctx context.Context, k kubernetes.Interface, impl v1alpha1.GatewayImplementation) (string, error) {
+	if impl == "" {
+		return "", nil
+	}
+	ns, name := GatewayService(impl)
+	svc, err := k.CoreV1().Services(ns).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("the gateway's Service: %w", err)
+	}
+	return svc.Spec.ClusterIP, nil
+}
+
 const (
 	envoyNamespace  = "envoy-gateway-system"
 	portusNamespace = "portus-system"

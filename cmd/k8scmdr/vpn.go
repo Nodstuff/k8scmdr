@@ -218,7 +218,7 @@ func vpnJoin(ctx context.Context, w io.Writer, o joinOpts) (*joinResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	peer, serverPub, err := s.AddPeer(ctx, o.name, owner, pub)
+	peer, serverPub, err := s.AddPeer(ctx, o.name, owner, pub, false)
 	if err != nil {
 		return nil, err
 	}
@@ -542,7 +542,8 @@ func newVPNLs() *cobra.Command {
 		Use:   "ls CLUSTER",
 		Short: "List the cluster's VPN peers and its endpoint",
 		Long: "Prints the VPN's public endpoint (its load balancer's address and port),\n" +
-			"then every peer: its name, tunnel address, who added it and when.",
+			"then every peer: its name, tunnel address, whether it has full or limited\n" +
+			"access (see `vpn invite --limited`), who added it and when.",
 		Example: "  k8scmdr vpn ls dev",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -560,9 +561,15 @@ func newVPNLs() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "endpoint %s\n\n", ep)
 			w := newTable(cmd.OutOrStdout())
-			fmt.Fprintln(w, "NAME\tADDRESS\tOWNER\tADDED")
+			fmt.Fprintln(w, "NAME\tADDRESS\tACCESS\tOWNER\tADDED")
 			for _, p := range peers {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", p.Name, p.Address, orDash(p.Owner), p.Added.Format(time.DateOnly))
+				access := "full"
+				if limited, err := s.Limited(p); err != nil {
+					return err
+				} else if limited {
+					access = "limited"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", p.Name, p.Address, access, orDash(p.Owner), p.Added.Format(time.DateOnly))
 			}
 			return w.Flush()
 		},
@@ -604,8 +611,9 @@ func newVPNRemove() *cobra.Command {
 
 func newVPNInvite() *cobra.Command {
 	var (
-		out string
-		dns bool
+		out     string
+		dns     bool
+		limited bool
 	)
 	cmd := &cobra.Command{
 		Use:   "invite CLUSTER PEER",
@@ -619,9 +627,17 @@ The colleague, or the CI job, installs it with
 ` + "`k8scmdr vpn join CLUSTER --config PEER.conf`" + `, then runs
 ` + "`k8scmdr cluster kubeconfig CLUSTER`" + `. --dns is for a Linux machine or CI
 runner: it sends all of its DNS through the tunnel, which answers the
-cluster's names and forwards the rest.`,
+cluster's names and forwards the rest.
+
+--limited is for someone who only uses what the cluster serves: the server
+lets the peer reach the tunnel's DNS and the gateway's HTTPS, and nothing
+else, whatever its config says. The gateway serves the registry too, so set
+spec.registry.pushAuth as well, or the peer can still replace images. A
+limited peer cannot reach the API, so it imports PEER.conf into WireGuard
+itself instead of running ` + "`vpn join`" + `.`,
 		Example: "  k8scmdr vpn invite dev alice                 # writes alice.conf\n" +
-			"  k8scmdr vpn invite dev ci --dns -o ci.conf   # for a CI runner",
+			"  k8scmdr vpn invite dev ci --dns -o ci.conf   # for a CI runner\n" +
+			"  k8scmdr vpn invite dev bob --limited         # only what the gateway serves",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -635,6 +651,18 @@ cluster's names and forwards the rest.`,
 			}
 			if _, err := os.Stat(out); err == nil {
 				return fmt.Errorf("%s exists; remove it or pass -o", out)
+			}
+			if limited {
+				impl, err := platform.InstalledGateway(ctx, k)
+				if err != nil {
+					return err
+				}
+				if s.Gateway, err = platform.GatewayIP(ctx, k, impl); err != nil {
+					return err
+				}
+				if err := s.LimitsEnforced(ctx); err != nil {
+					return err
+				}
 			}
 			priv, pub, err := vpn.NewKey()
 			if err != nil {
@@ -652,7 +680,7 @@ cluster's names and forwards the rest.`,
 			if u, err := user.Current(); err == nil {
 				inviter = "invited by " + u.Username
 			}
-			peer, serverPub, err := s.AddPeer(ctx, name, inviter, pub)
+			peer, serverPub, err := s.AddPeer(ctx, name, inviter, pub, limited)
 			if err != nil {
 				return err
 			}
@@ -671,11 +699,16 @@ cluster's names and forwards the rest.`,
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "✓ %s is peer %s (%s) on %s; sandboxes are https://<name>.%s\n", out, peer.Name, peer.Address, cluster, domain)
 			fmt.Fprintf(cmd.OutOrStdout(), "  it holds a private key: hand it over as a secret; `k8scmdr vpn remove %s %s` revokes it\n", cluster, name)
+			if limited {
+				fmt.Fprintf(cmd.OutOrStdout(), "  it reaches only DNS and the gateway; they import it into WireGuard and send %s to nameserver %s\n", domain, srv.Addr())
+				return nil
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "  they connect with: k8scmdr vpn join %s --config %s\n", cluster, filepath.Base(out))
 			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&out, "output", "o", "", "where to write the config (default PEER.conf)")
+	cmd.Flags().BoolVar(&limited, "limited", false, "let the peer reach only the tunnel's DNS and the gateway's HTTPS")
 	cmd.Flags().BoolVar(&dns, "dns", false, "send all DNS through the tunnel (for Linux and CI; macOS uses /etc/resolver from vpn join)")
 	return cmd
 }

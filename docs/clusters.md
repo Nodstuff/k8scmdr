@@ -143,7 +143,7 @@ Terraform.
 | Release | What it does |
 |---|---|
 | cert-manager | Issues `*.<cluster>.<zone>` from Let's Encrypt (DNS-01) once `dns.zone` exists as a public Route53 zone in the account. Until then sandboxes get HTTP only. |
-| zot | The in-cluster registry. Every node's containerd serves `registry.<cluster>.<zone>/…` from it, so pods use the same image name you pushed. |
+| zot | The in-cluster registry. Every node's containerd serves `registry.<cluster>.<zone>/…` from it, so pods use the same image name you pushed. Pushing needs no login unless `registry.pushAuth` is set; see [sharing.md](sharing.md#the-registrys-login). |
 | the reaper | Deletes sandboxes whose lifetime has passed; see [sandboxes.md](sandboxes.md). |
 | the VPN | With `vpn: {}`: WireGuard and DNS; see [sharing.md](sharing.md). |
 | the gateway | None at first; see below. |

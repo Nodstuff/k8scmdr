@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
@@ -126,29 +127,29 @@ type dialer interface {
 // The host is a placeholder: every connection goes through the dialer.
 const registryHost = "zot.k8scmdr.invalid"
 
-func options(ctx context.Context, d dialer) []remote.Option {
+func options(ctx context.Context, d dialer, auth authn.Authenticator) []remote.Option {
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return d.Dial(ctx) }}
-	return []remote.Option{remote.WithTransport(tr), remote.WithContext(ctx)}
+	return []remote.Option{remote.WithTransport(tr), remote.WithContext(ctx), remote.WithAuth(auth)}
 }
 
 // Push writes img to the cluster's registry as Repository:tag, dialing
 // through d.
-func Push(ctx context.Context, d dialer, img v1.Image, tag string) error {
+func Push(ctx context.Context, d dialer, auth authn.Authenticator, img v1.Image, tag string) error {
 	ref, err := name.ParseReference(registryHost+"/"+Repository+":"+tag, name.Insecure)
 	if err != nil {
 		return err
 	}
-	return remote.Write(ref, img, options(ctx, d)...)
+	return remote.Write(ref, img, options(ctx, d, auth)...)
 }
 
 // Prune deletes every reaper image but keep's, so each upgrade does not
 // leave the last one behind.
-func Prune(ctx context.Context, d dialer, keep string) error {
+func Prune(ctx context.Context, d dialer, auth authn.Authenticator, keep string) error {
 	repo, err := name.NewRepository(registryHost+"/"+Repository, name.Insecure)
 	if err != nil {
 		return err
 	}
-	opts := options(ctx, d)
+	opts := options(ctx, d, auth)
 	tags, err := remote.List(repo, opts...)
 	if err != nil {
 		return err
@@ -188,10 +189,14 @@ func Install(ctx context.Context, helm *platform.Installer, cfg *rest.Config, k 
 	if err != nil {
 		return err
 	}
+	auth, err := platform.RegistryAuth(ctx, k)
+	if err != nil {
+		return err
+	}
 	fwd := kube.NewForwarder(cfg, k, platform.Namespace, "zot", 5000, nil)
 	defer fwd.Reset()
 	fmt.Fprintf(log, "reaper: pushing %s:%s to the cluster's registry\n", Repository, tag)
-	if err := Push(ctx, fwd, img, tag); err != nil {
+	if err := Push(ctx, fwd, auth, img, tag); err != nil {
 		return fmt.Errorf("pushing the reaper: %w", err)
 	}
 	cluster, err := yaml.Marshal(c)
@@ -217,7 +222,7 @@ func Install(ctx context.Context, helm *platform.Installer, cfg *rest.Config, k 
 	}
 	// The new reaper is running, so the old images can go. A failure here
 	// costs only disk.
-	if err := Prune(ctx, fwd, tag); err != nil {
+	if err := Prune(ctx, fwd, auth, tag); err != nil {
 		fmt.Fprintf(log, "reaper: removing old images: %v\n", err)
 	}
 	return nil

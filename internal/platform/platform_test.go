@@ -87,7 +87,7 @@ func TestPlatformChartWithTLS(t *testing.T) {
 }
 
 func TestPlatformChartWithVPN(t *testing.T) {
-	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: portus, VPN: &VPNOptions{
+	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: portus, VPN: &VPNOptions{InterfaceVersion: "3",
 		Port: 51820, Address: "10.99.0.1/24", CIDR: "10.99.0.0/24",
 		SourceRanges: []string{"203.0.113.0/24"},
 		Tags:         map[string]string{"owner": "me", "team": "eng"},
@@ -174,7 +174,7 @@ func TestCleanClusterHasNoGateway(t *testing.T) {
 	if got := strings.Join(names, ","); got != "cert-manager,zot,k8scmdr-platform" {
 		t.Errorf("order = %s", got)
 	}
-	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", VPN: &VPNOptions{Port: 51820, Address: "10.99.0.1/24", CIDR: "10.99.0.0/24"}})
+	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", VPN: &VPNOptions{InterfaceVersion: "3", Port: 51820, Address: "10.99.0.1/24", CIDR: "10.99.0.0/24"}})
 	for _, unwanted := range []string{"kind: Gateway", "kind: HTTPRoute", "rewrite stop", "envoy", "portus"} {
 		if strings.Contains(out, unwanted) {
 			t.Errorf("a clean cluster renders %q", unwanted)
@@ -191,7 +191,7 @@ func TestPlatformChartWithEnvoy(t *testing.T) {
 	if got := strings.Join(names, ","); got != "cert-manager,envoy-gateway,zot,k8scmdr-platform" {
 		t.Errorf("order = %s", got)
 	}
-	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: envoy, VPN: &VPNOptions{Port: 51820, Address: "10.99.0.1/24", CIDR: "10.99.0.0/24"}})
+	out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: envoy, VPN: &VPNOptions{InterfaceVersion: "3", Port: 51820, Address: "10.99.0.1/24", CIDR: "10.99.0.0/24"}})
 	for _, want := range []string{"kind: EnvoyProxy", "gatewayClassName: k8scmdr", "k8scmdr-gateway.envoy-gateway-system.svc.cluster.local."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
@@ -296,18 +296,20 @@ func TestLedgerNetworkPolicy(t *testing.T) {
 
 // Zot's 60s default cuts off large layer uploads and slow pulls.
 func TestZotAllowsLongTransfers(t *testing.T) {
-	var cfg struct {
-		HTTP struct {
-			ReadTimeout  string `json:"readTimeout"`
-			WriteTimeout string `json:"writeTimeout"`
-		} `json:"http"`
-	}
-	if err := json.Unmarshal([]byte(zotConfig), &cfg); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range []string{cfg.HTTP.ReadTimeout, cfg.HTTP.WriteTimeout} {
-		if v, err := time.ParseDuration(d); err != nil || v < 30*time.Minute {
-			t.Errorf("zot timeouts = %+v, want at least 30m each", cfg.HTTP)
+	for _, config := range []string{zotConfig, zotPushAuthConfig} {
+		var cfg struct {
+			HTTP struct {
+				ReadTimeout  string `json:"readTimeout"`
+				WriteTimeout string `json:"writeTimeout"`
+			} `json:"http"`
+		}
+		if err := json.Unmarshal([]byte(config), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range []string{cfg.HTTP.ReadTimeout, cfg.HTTP.WriteTimeout} {
+			if v, err := time.ParseDuration(d); err != nil || v < 30*time.Minute {
+				t.Errorf("zot timeouts = %+v, want at least 30m each", cfg.HTTP)
+			}
 		}
 	}
 }

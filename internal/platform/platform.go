@@ -56,6 +56,9 @@ type Options struct {
 	Zone    string
 	// RegistryStorage is the size of Zot's volume, such as "50Gi".
 	RegistryStorage string
+	// RegistryPushAuth makes Zot ask for a login to push or delete. The
+	// RegistrySecret must exist first.
+	RegistryPushAuth bool
 	// TLS, if set, issues the wildcard certificate with DNS-01 on Route53.
 	TLS *TLSOptions
 	// VPN, if set, runs the WireGuard server. Its Secret must exist first;
@@ -79,6 +82,8 @@ type VPNOptions struct {
 	SourceRanges  []string
 	// Tags go on the load balancer.
 	Tags map[string]string
+	// InterfaceVersion is vpn.Server.InterfaceVersion.
+	InterfaceVersion string
 }
 
 // TLSOptions configure the Let's Encrypt wildcard certificate.
@@ -117,6 +122,17 @@ func Components(o Options) []Component {
 	if storage == "" {
 		storage = "50Gi"
 	}
+	zot := map[string]any{
+		"service":     map[string]any{"type": "NodePort", "nodePort": RegistryNodePort},
+		"persistence": true,
+		"pvc":         map[string]any{"storage": storage},
+		"mountConfig": true,
+		"configFiles": map[string]any{"config.json": zotConfig},
+	}
+	if o.RegistryPushAuth {
+		zot["configFiles"] = map[string]any{"config.json": zotPushAuthConfig}
+		zot["externalSecrets"] = []any{map[string]any{"secretName": RegistrySecret, "mountPath": "/etc/zot-login"}}
+	}
 	own := map[string]any{
 		"cluster":   o.Cluster,
 		"zone":      o.Zone,
@@ -137,7 +153,7 @@ func Components(o Options) []Component {
 		own["vpn"] = map[string]any{
 			"enabled": true, "port": v.Port, "address": v.Address, "cidr": v.CIDR,
 			"sourceRanges": v.SourceRanges, "tags": tagString(v.Tags),
-			"interfaceVersion": vpn.InterfaceVersion,
+			"interfaceVersion": v.InterfaceVersion,
 		}
 	}
 	var gateway []Component
@@ -164,13 +180,7 @@ func Components(o Options) []Component {
 			Chart:     "zot",
 			RepoURL:   "https://zotregistry.dev/helm-charts",
 			Version:   "0.2.0",
-			Values: map[string]any{
-				"service":     map[string]any{"type": "NodePort", "nodePort": RegistryNodePort},
-				"persistence": true,
-				"pvc":         map[string]any{"storage": storage},
-				"mountConfig": true,
-				"configFiles": map[string]any{"config.json": zotConfig},
-			},
+			Values:    zot,
 		},
 		{
 			Release:   "k8scmdr-platform",
@@ -189,14 +199,28 @@ func tagString(tags map[string]string) string {
 	return strings.Join(kv, ",")
 }
 
-// zotConfig keeps images on the volume and collects garbage; there is no
-// auth because Zot is reachable only inside the cluster and on each node's
-// localhost. Zot's server stops reading a request, and writing a response,
+// zotConfig keeps images on the volume and collects garbage. It has no auth:
+// anyone in the cluster or on its VPN can push, unless
+// spec.registry.pushAuth swaps in zotPushAuthConfig. Zot's server stops reading a request, and writing a response,
 // after 60s unless told otherwise: a layer of a few hundred MB pushed over
 // the VPN, or pulled by a busy node, takes longer, and the upload is lost.
 const zotConfig = `{
   "storage": { "rootDirectory": "/var/lib/registry", "gc": true, "dedupe": true },
   "http": { "address": "0.0.0.0", "port": "5000", "readTimeout": "1h", "writeTimeout": "1h" },
+  "log": { "level": "info" }
+}`
+
+// zotPushAuthConfig is zotConfig with a login to push or delete. Reading
+// stays anonymous: the nodes pull without one.
+const zotPushAuthConfig = `{
+  "storage": { "rootDirectory": "/var/lib/registry", "gc": true, "dedupe": true },
+  "http": { "address": "0.0.0.0", "port": "5000", "readTimeout": "1h", "writeTimeout": "1h",
+    "auth": { "htpasswd": { "path": "/etc/zot-login/htpasswd" } },
+    "accessControl": { "repositories": { "**": {
+      "anonymousPolicy": ["read"],
+      "policies": [{ "users": ["` + registryUser + `"], "actions": ["read", "create", "update", "delete"] }]
+    } } }
+  },
   "log": { "level": "info" }
 }`
 
@@ -346,7 +370,7 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 		}
 	}
 	if v := c.Spec.VPN; v != nil {
-		vo, err := ensureVPN(ctx, kubeconfig, v)
+		vo, err := ensureVPN(ctx, k, v, impl)
 		if err != nil {
 			return fmt.Errorf("vpn: %w", err)
 		}
@@ -354,6 +378,12 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 			vo.Tags = c.Spec.AWS.Tags
 		}
 		o.VPN = vo
+	}
+	if r := c.Spec.Registry; r != nil && r.PushAuth != nil {
+		if err := ensureRegistryLogin(ctx, k); err != nil {
+			return fmt.Errorf("the registry's login: %w", err)
+		}
+		o.RegistryPushAuth = true
 	}
 	cs := Components(o)
 	if gatewayOnly {
@@ -405,6 +435,9 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 		}
 		if err := grantNamespaced(ctx, k, ids, f.log()); err != nil {
 			return fmt.Errorf("namespaced access: %w", err)
+		}
+		if err := shareRegistryLogin(ctx, k, c.Spec.Registry, f.log()); err != nil {
+			return fmt.Errorf("the registry's login: %w", err)
 		}
 	}
 	if impl != "" {
@@ -480,12 +513,8 @@ func kubeClient(kubeconfig string) (kubernetes.Interface, error) {
 
 // ensureVPN creates the platform namespace and the WireGuard Secret, which
 // the chart mounts but k8scmdr owns.
-func ensureVPN(ctx context.Context, kubeconfig string, v *v1alpha1.VPNSpec) (*VPNOptions, error) {
-	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	if err != nil {
-		return nil, err
-	}
-	k, err := kubernetes.NewForConfig(cfg)
+func ensureVPN(ctx context.Context, k kubernetes.Interface, v *v1alpha1.VPNSpec, impl v1alpha1.GatewayImplementation) (*VPNOptions, error) {
+	gateway, err := GatewayIP(ctx, k, impl)
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +522,7 @@ func ensureVPN(ctx context.Context, kubeconfig string, v *v1alpha1.VPNSpec) (*VP
 	if _, err := k.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 		return nil, err
 	}
-	s := &vpn.Server{Kube: k, Namespace: Namespace, CIDR: v.ClientCIDR}
+	s := &vpn.Server{Kube: k, Namespace: Namespace, CIDR: v.ClientCIDR, Gateway: gateway}
 	if s.CIDR == "" {
 		s.CIDR = "10.99.0.0/24"
 	}
@@ -511,7 +540,7 @@ func ensureVPN(ctx context.Context, kubeconfig string, v *v1alpha1.VPNSpec) (*VP
 	if port == 0 {
 		port = vpn.ListenPort
 	}
-	return &VPNOptions{Port: port, Address: addr.String(), CIDR: s.CIDR, SourceRanges: v.SourceRanges}, nil
+	return &VPNOptions{Port: port, Address: addr.String(), CIDR: s.CIDR, SourceRanges: v.SourceRanges, InterfaceVersion: s.InterfaceVersion()}, nil
 }
 
 // Teardown empties c before destroy.

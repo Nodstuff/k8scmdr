@@ -240,6 +240,10 @@ type ClusterSpec struct {
 	// +optional
 	Gateway *GatewaySpec `json:"gateway,omitempty"`
 
+	// Registry configures the cluster's image registry.
+	// +optional
+	Registry *RegistrySpec `json:"registry,omitempty"`
+
 	// Core lists the shared core services sandboxes take tenants on. Empty:
 	// none, and sandboxes bring their own.
 	// +optional
@@ -258,6 +262,35 @@ type ClusterSpec struct {
 	// it on.
 	// +optional
 	VPN *VPNSpec `json:"vpn,omitempty"`
+}
+
+// RegistrySpec configures the cluster's image registry.
+type RegistrySpec struct {
+	// PushAuth makes the registry ask for a login to push or delete images;
+	// pulling stays anonymous. Set it, even to {}, to turn it on. Without
+	// it, anyone in the cluster or on its VPN can replace an image.
+	// +optional
+	PushAuth *RegistryPushAuth `json:"pushAuth,omitempty"`
+}
+
+// RegistryPushAuth says who besides k8scmdr gets the registry's push login.
+type RegistryPushAuth struct {
+	// Clients are namespaces that push, and get a copy of the login.
+	// +optional
+	// +listType=map
+	// +listMapKey=namespace
+	Clients []RegistryClient `json:"clients,omitempty"`
+}
+
+// RegistryClient is a namespace that gets a copy of the push login, in a
+// Secret with keys username and password.
+type RegistryClient struct {
+	// +kubebuilder:validation:MinLength=1
+	Namespace string `json:"namespace"`
+	// SecretName is the copy's name.
+	// +kubebuilder:default=k8scmdr-registry-push
+	// +optional
+	SecretName string `json:"secretName,omitempty"`
 }
 
 // OperatorsSpec lists the operators a cluster runs. Each is off until its

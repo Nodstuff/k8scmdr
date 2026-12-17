@@ -698,6 +698,47 @@
           ],
           "type": "string"
         },
+        "registry": {
+          "additionalProperties": false,
+          "description": "Registry configures the cluster's image registry.",
+          "properties": {
+            "pushAuth": {
+              "additionalProperties": false,
+              "description": "PushAuth makes the registry ask for a login to push or delete images;\npulling stays anonymous. Set it, even to {}, to turn it on. Without\nit, anyone in the cluster or on its VPN can replace an image.",
+              "properties": {
+                "clients": {
+                  "description": "Clients are namespaces that push, and get a copy of the login.",
+                  "items": {
+                    "additionalProperties": false,
+                    "description": "RegistryClient is a namespace that gets a copy of the push login, in a\nSecret with keys username and password.",
+                    "properties": {
+                      "namespace": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "secretName": {
+                        "default": "k8scmdr-registry-push",
+                        "description": "SecretName is the copy's name.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "namespace"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "x-kubernetes-list-map-keys": [
+                    "namespace"
+                  ],
+                  "x-kubernetes-list-type": "map"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
         "ttl": {
           "description": "TTL after which the cluster is destroyed. Zero means long-lived.",
           "type": "string"

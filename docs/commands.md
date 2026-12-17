@@ -666,6 +666,13 @@ The colleague, or the CI job, installs it with
 runner: it sends all of its DNS through the tunnel, which answers the
 cluster's names and forwards the rest.
 
+--limited is for someone who only uses what the cluster serves: the server
+lets the peer reach the tunnel's DNS and the gateway's HTTPS, and nothing
+else, whatever its config says. The gateway serves the registry too, so set
+spec.registry.pushAuth as well, or the peer can still replace images. A
+limited peer cannot reach the API, so it imports PEER.conf into WireGuard
+itself instead of running `vpn join`.
+
 ```text
 k8scmdr vpn invite CLUSTER PEER [flags]
 ```
@@ -675,11 +682,13 @@ Examples:
 ```sh
 k8scmdr vpn invite dev alice                 # writes alice.conf
 k8scmdr vpn invite dev ci --dns -o ci.conf   # for a CI runner
+k8scmdr vpn invite dev bob --limited         # only what the gateway serves
 ```
 
 | Flag | Default | |
 |---|---|---|
 | `--dns` |  | send all DNS through the tunnel (for Linux and CI; macOS uses /etc/resolver from vpn join) |
+| `--limited` |  | let the peer reach only the tunnel's DNS and the gateway's HTTPS |
 | `-o`, `--output` |  | where to write the config (default PEER.conf) |
 
 ## k8scmdr vpn join
@@ -723,7 +732,8 @@ k8scmdr vpn join dev --config alice.conf   # with a config from `vpn invite`
 ## k8scmdr vpn ls
 
 Prints the VPN's public endpoint (its load balancer's address and port),
-then every peer: its name, tunnel address, who added it and when.
+then every peer: its name, tunnel address, whether it has full or limited
+access (see `vpn invite --limited`), who added it and when.
 
 ```text
 k8scmdr vpn ls CLUSTER

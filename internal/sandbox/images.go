@@ -28,7 +28,11 @@ const registryHost = "zot.k8scmdr.invalid"
 func deleteImages(ctx context.Context, e *Env, images map[string]build.Image) error {
 	d := e.Core.DialService(platform.Namespace, "zot", 5000)
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return d.Dial(ctx) }}
-	opts := []remote.Option{remote.WithTransport(tr), remote.WithContext(ctx)}
+	auth, err := platform.RegistryAuth(ctx, e.Core.Kube)
+	if err != nil {
+		return err
+	}
+	opts := []remote.Option{remote.WithTransport(tr), remote.WithContext(ctx), remote.WithAuth(auth)}
 	var errs []error
 	for _, path := range repoPaths(images) {
 		repo, err := name.NewRepository(registryHost+"/"+path, name.Insecure)
