@@ -905,3 +905,38 @@ func TestVarsMatchModuleVariables(t *testing.T) {
 		t.Errorf("Vars sets %v\nthe module declares %v (less %v)", got, declared, unset)
 	}
 }
+
+// closeFails is a runner whose apply that closes the public endpoint fails.
+type closeFails struct{ *fakeRunner }
+
+func (f closeFails) Apply(ctx context.Context, vars map[string]any) (map[string]string, error) {
+	if vars["endpoint_public_access"] == false {
+		return nil, errors.New("UpdateClusterConfig: throttled")
+	}
+	return f.fakeRunner.Apply(ctx, vars)
+}
+
+// Up's last step closing the endpoint can fail after the platform is
+// installed; the record must not say Ready when up returns that failure.
+func TestUpRecordsAFailedEndpointCloseAsDegraded(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	m.NewRunner = func(string, infra.Backend) infra.Runner { return closeFails{run} }
+	m.Platform = &fakePlatform{}
+	m.WireGuardDir = t.TempDir()
+	m.Dial = func(string) bool { return true }
+	if err := os.WriteFile(filepath.Join(m.WireGuardDir, "k8scmdr-dev.conf"), []byte("[Peer]\nAllowedIPs = 10.99.0.1/32, 172.20.0.0/16\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Up(ctx, eksCluster()); err == nil || !strings.Contains(err.Error(), "throttled") {
+		t.Fatalf("err = %v, want the failed close", err)
+	}
+	c, err := store.Get(ctx, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cond := c.Status.Conditions[0]
+	if c.Status.Phase != "Degraded" || cond.Reason != "ClosePublicAPIFailed" || !strings.Contains(cond.Message, "throttled") {
+		t.Fatalf("record: %s %+v; want Degraded by ClosePublicAPIFailed with the cause", c.Status.Phase, cond)
+	}
+}

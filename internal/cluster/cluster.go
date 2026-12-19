@@ -314,7 +314,10 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 		fmt.Fprintf(m.log(), "note: the public API endpoint stays open to %s until a machine joins the VPN: `k8scmdr vpn join %s` closes it\n", allow, c.Name)
 		return c, nil
 	}
-	return c, m.ClosePublicAPI(ctx, c.Name)
+	if err := m.ClosePublicAPI(ctx, c.Name); err != nil {
+		return c, m.fail(ctx, c, "ClosePublicAPIFailed", err)
+	}
+	return c, nil
 }
 
 // ClosePublicAPI closes c's public API endpoint, so the API is reached only
