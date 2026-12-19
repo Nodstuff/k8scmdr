@@ -58,6 +58,8 @@ Some defaults keep a dev cluster cheap:
 
 - The control plane logs only its audit log to CloudWatch (who changed
   what, on a cluster several people share), kept for 7 days.
+- Nodes reach S3, and with it ECR's image layers, through a VPC gateway
+  endpoint rather than the NAT gateway, which charges per GB.
 
 The kubeconfig holds no credential: it gets tokens from `aws eks get-token`.
 
