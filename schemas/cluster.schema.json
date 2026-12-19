@@ -195,7 +195,7 @@
           "properties": {
             "network": {
               "additionalProperties": false,
-              "description": "NetworkSpec either creates a VPC or uses an existing one.",
+              "description": "NetworkSpec is the VPC k8scmdr creates for the cluster. It never adopts an\nexisting one.",
               "properties": {
                 "cidr": {
                   "default": "10.60.0.0/16",
@@ -204,17 +204,13 @@
                 },
                 "create": {
                   "type": "boolean"
-                },
-                "vpcId": {
-                  "description": "VPCID of an existing VPC.",
-                  "type": "string"
                 }
               },
               "type": "object",
               "x-kubernetes-validations": [
                 {
-                  "message": "set either create: true (with cidr) or vpcId",
-                  "rule": "has(self.vpcId) != (has(self.create) \u0026\u0026 self.create)"
+                  "message": "create must be true: k8scmdr always creates the cluster's VPC",
+                  "rule": "has(self.create) \u0026\u0026 self.create"
                 }
               ]
             },
@@ -397,21 +393,6 @@
           ],
           "type": "object"
         },
-        "existing": {
-          "additionalProperties": false,
-          "description": "ExistingSpec adopts a cluster k8scmdr did not create.",
-          "properties": {
-            "context": {
-              "description": "Context is the kubeconfig context to use.",
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "context"
-          ],
-          "type": "object"
-        },
         "gateway": {
           "additionalProperties": false,
           "description": "Gateway pins the gateway's versions, and can install one up front.\nDefault: none until the first sandbox, which picks it.",
@@ -591,74 +572,6 @@
           },
           "type": "object"
         },
-        "k3s": {
-          "additionalProperties": false,
-          "description": "K3sSpec sizes a k3s box on EC2. Instance types must be Graviton (arm64).",
-          "properties": {
-            "diskGiB": {
-              "default": 50,
-              "description": "DiskGiB is the root volume size.",
-              "format": "int32",
-              "minimum": 20,
-              "type": "integer"
-            },
-            "instanceType": {
-              "default": "m8g.large",
-              "description": "InstanceType is an arm64 Graviton type, such as m8g.large.",
-              "pattern": "^[a-z]+[0-9]+g[a-z]*\\.[a-z0-9]+$",
-              "type": "string"
-            },
-            "spot": {
-              "description": "Spot uses a spot instance.",
-              "type": "boolean"
-            }
-          },
-          "type": "object"
-        },
-        "limits": {
-          "additionalProperties": false,
-          "description": "SandboxLimits caps what sandboxes on the cluster can use.",
-          "properties": {
-            "maxSandboxes": {
-              "default": 20,
-              "format": "int32",
-              "minimum": 1,
-              "type": "integer"
-            },
-            "perSandbox": {
-              "additionalProperties": false,
-              "description": "PerSandbox becomes a ResourceQuota on each sandbox namespace.",
-              "properties": {
-                "cpu": {
-                  "anyOf": [
-                    {
-                      "type": "integer"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ],
-                  "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
-                  "x-kubernetes-int-or-string": true
-                },
-                "memory": {
-                  "anyOf": [
-                    {
-                      "type": "integer"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ],
-                  "pattern": "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$",
-                  "x-kubernetes-int-or-string": true
-                }
-              },
-              "type": "object"
-            }
-          },
-          "type": "object"
-        },
         "operators": {
           "additionalProperties": false,
           "description": "Operators installs opt-in operators for projects that bring their own\ncustom resources: CloudNativePG, external-secrets. Default: none.",
@@ -694,11 +607,9 @@
           "type": "string"
         },
         "provider": {
-          "description": "ClusterProvider says how a Cluster comes to exist.",
+          "description": "ClusterProvider says how a Cluster comes to exist. Only eks so far.",
           "enum": [
-            "eks",
-            "k3s",
-            "existing"
+            "eks"
           ],
           "type": "string"
         },
@@ -743,10 +654,6 @@
           },
           "type": "object"
         },
-        "ttl": {
-          "description": "TTL after which the cluster is destroyed. Zero means long-lived.",
-          "type": "string"
-        },
         "vpn": {
           "additionalProperties": false,
           "description": "VPN runs a WireGuard server in the cluster, so laptops reach sandboxes\nby their real names (`k8scmdr vpn join`). Set it, even to {}, to turn\nit on.",
@@ -777,19 +684,13 @@
         }
       },
       "required": [
+        "aws",
         "dns",
+        "eks",
         "provider"
       ],
       "type": "object",
       "x-kubernetes-validations": [
-        {
-          "message": "set the block matching provider (eks, k3s or existing) and no other",
-          "rule": "(self.provider == 'eks') == has(self.eks) \u0026\u0026 (self.provider == 'k3s') == has(self.k3s) \u0026\u0026 (self.provider == 'existing') == has(self.existing)"
-        },
-        {
-          "message": "aws.region is required unless provider is existing",
-          "rule": "self.provider == 'existing' || has(self.aws)"
-        },
         {
           "message": "provider cannot change after creation",
           "rule": "self.provider == oldSelf.provider"

@@ -103,11 +103,8 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 	if spec.Spec.Provider != v1alpha1.ClusterProviderEKS {
 		return nil, fmt.Errorf("provider %q is not supported yet; only eks", spec.Spec.Provider)
 	}
-	if spec.Spec.EKS.Network != nil && spec.Spec.EKS.Network.VPCID != "" {
-		return nil, errors.New("eks.network.vpcId is not supported yet; use network.create: true")
-	}
-	if spec.Spec.AWS == nil {
-		return nil, errors.New("spec.aws is required for eks")
+	if spec.Spec.AWS == nil || spec.Spec.EKS == nil {
+		return nil, errors.New("spec.aws and spec.eks are required; run `k8scmdr validate` on the file")
 	}
 	id, err := m.Caller(ctx)
 	if err != nil {

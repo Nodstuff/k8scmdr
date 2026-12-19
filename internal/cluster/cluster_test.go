@@ -161,7 +161,7 @@ func TestUpFailureLeavesDegradedRecord(t *testing.T) {
 func TestUpRejectsUnsupportedProviders(t *testing.T) {
 	m, _, _ := newManager(t, "203.0.113.7")
 	c := eksCluster()
-	c.Spec.Provider = v1alpha1.ClusterProviderK3s
+	c.Spec.Provider = "k3s"
 	if _, err := m.Up(context.Background(), c); err == nil || !strings.Contains(err.Error(), "not supported yet") {
 		t.Fatalf("want not-supported error, got %v", err)
 	}

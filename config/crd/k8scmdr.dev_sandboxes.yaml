@@ -185,13 +185,6 @@ spec:
                 additionalProperties:
                   description: CoreBinding is one sandbox's choice for one core service.
                   properties:
-                    data:
-                      description: 'Data is how a tenant''s data starts out: seed
-                        (default) or clone.'
-                      enum:
-                      - seed
-                      - clone
-                      type: string
                     mode:
                       default: tenant
                       description: Mode is tenant (default), main or own.
@@ -201,10 +194,6 @@ spec:
                       - own
                       type: string
                   type: object
-                  x-kubernetes-validations:
-                  - message: 'data: clone needs mode: tenant'
-                    rule: '!has(self.data) || self.data != ''clone'' || self.mode
-                      == ''tenant'''
                 description: |-
                   Core binds each core service the app uses to a mode. Keys are core
                   service names, such as postgres or nats.
@@ -269,41 +258,9 @@ spec:
                     maxLength: 20
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
-                  dedicated:
-                    description: Dedicated creates a cluster for this sandbox alone.
-                    properties:
-                      k3s:
-                        description: K3s sizes the box.
-                        properties:
-                          diskGiB:
-                            default: 50
-                            description: DiskGiB is the root volume size.
-                            format: int32
-                            minimum: 20
-                            type: integer
-                          instanceType:
-                            default: m8g.large
-                            description: InstanceType is an arm64 Graviton type, such
-                              as m8g.large.
-                            pattern: ^[a-z]+[0-9]+g[a-z]*\.[a-z0-9]+$
-                            type: string
-                          spot:
-                            description: Spot uses a spot instance.
-                            type: boolean
-                        type: object
-                      provider:
-                        description: Provider of the dedicated cluster. Only k3s for
-                          now.
-                        enum:
-                        - k3s
-                        type: string
-                    required:
-                    - provider
-                    type: object
+                required:
+                - cluster
                 type: object
-                x-kubernetes-validations:
-                - message: set exactly one of cluster and dedicated
-                  rule: has(self.cluster) != has(self.dedicated)
               ttl:
                 default: 24h
                 description: TTL after which the reaper deletes the sandbox.
@@ -317,98 +274,6 @@ spec:
             - message: source overrides a Project's chart source; with chart, set
                 chart.source instead
               rule: '!has(self.source) || has(self.project)'
-          status:
-            description: SandboxStatus is written by k8scmdr, never by hand.
-            properties:
-              conditions:
-                items:
-                  description: Condition contains details for one aspect of the current
-                    state of this API Resource.
-                  properties:
-                    lastTransitionTime:
-                      description: |-
-                        lastTransitionTime is the last time the condition transitioned from one status to another.
-                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
-                      format: date-time
-                      type: string
-                    message:
-                      description: |-
-                        message is a human readable message indicating details about the transition.
-                        This may be an empty string.
-                      maxLength: 32768
-                      type: string
-                    observedGeneration:
-                      description: |-
-                        observedGeneration represents the .metadata.generation that the condition was set based upon.
-                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
-                        with respect to the current state of the instance.
-                      format: int64
-                      minimum: 0
-                      type: integer
-                    reason:
-                      description: |-
-                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
-                        Producers of specific condition types may define expected values and meanings for this field,
-                        and whether the values are considered a guaranteed API.
-                        The value should be a CamelCase string.
-                        This field may not be empty.
-                      maxLength: 1024
-                      minLength: 1
-                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
-                      type: string
-                    status:
-                      description: status of the condition, one of True, False, Unknown.
-                      enum:
-                      - "True"
-                      - "False"
-                      - Unknown
-                      type: string
-                    type:
-                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
-                      maxLength: 316
-                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
-                      type: string
-                  required:
-                  - lastTransitionTime
-                  - message
-                  - reason
-                  - status
-                  - type
-                  type: object
-                type: array
-                x-kubernetes-list-map-keys:
-                - type
-                x-kubernetes-list-type: map
-              endpoints:
-                additionalProperties:
-                  type: string
-                description: Endpoints maps a service name to its URL.
-                type: object
-              expiresAt:
-                format: date-time
-                type: string
-              namespace:
-                type: string
-              phase:
-                description: SandboxPhase is where a sandbox is in its life.
-                enum:
-                - Pending
-                - Provisioning
-                - Deploying
-                - Ready
-                - Failed
-                - Expired
-                type: string
-              tenants:
-                additionalProperties:
-                  additionalProperties:
-                    type: string
-                  type: object
-                description: |-
-                  Tenants maps a core service name to the tenant details k8scmdr created,
-                  such as {database: sbx_pr_1234}. Never holds secrets.
-                type: object
-            type: object
         required:
         - spec
         type: object
@@ -421,5 +286,3 @@ spec:
           rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
     served: true
     storage: true
-    subresources:
-      status: {}

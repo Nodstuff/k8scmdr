@@ -40,6 +40,3 @@ spec:
   #   postgres: { storage: 50Gi }
   #   nats: { storage: 20Gi }
   #   dex: {}
-  limits:
-    maxSandboxes: 20
-    perSandbox: { cpu: "4", memory: 8Gi }
