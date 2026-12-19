@@ -27,6 +27,15 @@ by a machine whose config was deleted, is refused unless `--replace`, which
 gives the peer this machine's key and stops the config holding the old one.
 `vpn invite` refuses an existing name the same way.
 
+On Linux, `join` prints the `wg-quick` command instead of opening an app.
+wg-quick names the interface after the file, and interface names stop at 15
+characters, so for a longer cluster name the command copies the config to
+`/etc/wireguard/k8s-<cluster>.conf` (shortened, with a hash, past 11
+characters) and brings that up.
+
+`vpn check` finds this machine's peer by the key in its tunnel config, so it
+works for a machine that joined with an invite under another name.
+
 Only the tunnel's DNS server and the cluster's service network go through
 the tunnel; the rest of your traffic is untouched. The registry is a route on
 the gateway too, so on the VPN you push `registry.<cluster>.<zone>/<repo>:<tag>`

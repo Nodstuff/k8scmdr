@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -86,6 +88,17 @@ func vpnServer(ctx context.Context, name string) (*vpn.Server, kubernetes.Interf
 		return nil, nil, "", err
 	}
 	return &vpn.Server{Kube: k, Namespace: platform.Namespace, CIDR: clientCIDR(c)}, k, c.Name + "." + c.Spec.DNS.Zone, nil
+}
+
+// tunnelConfigPath is where join keeps cluster's WireGuard config, and where
+// k8scmdr looks for the tunnel. The WireGuard app names the tunnel after the
+// file.
+func tunnelConfigPath(cluster string) (string, error) {
+	dir, err := config.Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "wireguard", "k8scmdr-"+cluster+".conf"), nil
 }
 
 var nonLabel = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -196,12 +209,9 @@ func vpnJoin(ctx context.Context, w io.Writer, o joinOpts) (*joinResult, error) 
 		owner = u.Username
 	}
 	if o.out == "" {
-		dir, err := config.Dir()
-		if err != nil {
+		if o.out, err = tunnelConfigPath(o.cluster); err != nil {
 			return nil, err
 		}
-		// The WireGuard app names the tunnel after the file.
-		o.out = filepath.Join(dir, "wireguard", "k8scmdr-"+o.cluster+".conf")
 	}
 
 	// Keep the key from an earlier join, so the app's copy stays valid.
@@ -266,11 +276,9 @@ func adoptInvite(ctx context.Context, w io.Writer, o joinOpts) (*joinResult, err
 		return nil, err
 	}
 	if o.out == "" {
-		dir, err := config.Dir()
-		if err != nil {
+		if o.out, err = tunnelConfigPath(o.cluster); err != nil {
 			return nil, err
 		}
-		o.out = filepath.Join(dir, "wireguard", "k8scmdr-"+o.cluster+".conf")
 	}
 	old, _ := os.ReadFile(o.out)
 	if mine := vpn.ConfigPrivateKey(string(old)); mine != "" && mine != vpn.ConfigPrivateKey(string(conf)) {
@@ -311,7 +319,7 @@ func connectTunnel(w io.Writer, o joinOpts, domain, dnsServer string, changed bo
 	switch {
 	case o.noOpen:
 	case runtime.GOOS != "darwin":
-		fmt.Fprintf(w, "→ bring it up with: sudo wg-quick up %s\n", o.out)
+		fmt.Fprintf(w, "→ bring it up with: %s\n", wgQuickUp(o.out, o.cluster))
 	case !changed && !o.reimport:
 		fmt.Fprintf(w, "✓ tunnel unchanged (if it is not in the WireGuard app, run again with --reimport)\n")
 		if _, err := tunnelAPI(o.cluster); err != nil {
@@ -321,6 +329,25 @@ func connectTunnel(w io.Writer, o joinOpts, domain, dnsServer string, changed bo
 		return openInWireGuard(w, o.out)
 	}
 	return nil
+}
+
+// wgInterface is what wg-quick accepts as an interface name, which it takes
+// from the config file's name.
+var wgInterface = regexp.MustCompile(`^[a-zA-Z0-9_=+.-]{1,15}$`)
+
+// wgQuickUp is the command that brings the tunnel in conf up on Linux. A
+// config whose name is too long for an interface is copied to a short name
+// in /etc/wireguard, so conf stays where k8scmdr looks for the tunnel.
+func wgQuickUp(conf, cluster string) string {
+	if wgInterface.MatchString(strings.TrimSuffix(filepath.Base(conf), ".conf")) {
+		return "sudo wg-quick up " + conf
+	}
+	iface := "k8s-" + cluster
+	if len(iface) > 15 {
+		sum := sha256.Sum256([]byte(cluster))
+		iface = "k8s-" + cluster[:6] + "-" + hex.EncodeToString(sum[:2])
+	}
+	return fmt.Sprintf("sudo install -m 600 %s /etc/wireguard/%s.conf && sudo wg-quick up %s", conf, iface, iface)
 }
 
 const wireguardApp = "/Applications/WireGuard.app"
@@ -470,7 +497,7 @@ func newVPNCheck() *cobra.Command {
 		Use:   "check CLUSTER",
 		Short: "Check this machine reaches the cluster over the VPN, step by step",
 		Long: "Checks, in order, that the API answers through the tunnel, that this\n" +
-			"machine is a peer, that the VPN's load balancer has an address, that\n" +
+			"machine's tunnel key is a peer's, that the VPN's load balancer has an address, that\n" +
 			"/etc/resolver sends the cluster's names to the tunnel, and that the\n" +
 			"registry answers by its real name. Each failure says how to fix it.",
 		Example: "  k8scmdr vpn check dev",
@@ -499,18 +526,12 @@ func newVPNCheck() *cobra.Command {
 				return err
 			}
 			srv, _ := s.ServerAddress()
-			name := defaultPeerName()
-			peers, _, err := s.Peers(ctx)
-			me := fmt.Errorf("no peer %s", name)
-			if err != nil {
-				me = err
+			name, err := localPeer(ctx, s, args[0])
+			label := "this machine is a peer"
+			if name != "" {
+				label += " (" + name + ")"
 			}
-			for _, p := range peers {
-				if p.Name == name {
-					me = nil
-				}
-			}
-			step("this machine is a peer ("+name+")", me, "run `k8scmdr vpn join "+args[0]+"`")
+			step(label, err, "run `k8scmdr vpn join "+args[0]+"`, or `vpn join "+args[0]+" --config FILE` with a config from `vpn invite`")
 			_, err = s.Endpoint(ctx)
 			step("the load balancer has an address", err, "wait a minute after the first bootstrap")
 			b, err := os.ReadFile("/etc/resolver/" + domain)
@@ -533,6 +554,37 @@ func newVPNCheck() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// localPeer names the peer holding the key in this machine's tunnel config,
+// whatever name it joined or was invited under.
+func localPeer(ctx context.Context, s *vpn.Server, cluster string) (string, error) {
+	path, err := tunnelConfigPath(cluster)
+	if err != nil {
+		return "", err
+	}
+	conf, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	priv := vpn.ConfigPrivateKey(string(conf))
+	if priv == "" {
+		return "", fmt.Errorf("%s has no private key", path)
+	}
+	pub, err := vpn.PublicKey(priv)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	peers, _, err := s.Peers(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range peers {
+		if p.PublicKey == pub {
+			return p.Name, nil
+		}
+	}
+	return "", fmt.Errorf("no peer has the key in %s; it was removed or replaced", path)
 }
 
 // waitEndpoint waits up to three minutes for AWS to give the load balancer

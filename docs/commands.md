@@ -639,7 +639,7 @@ Commands:
 ## k8scmdr vpn check
 
 Checks, in order, that the API answers through the tunnel, that this
-machine is a peer, that the VPN's load balancer has an address, that
+machine's tunnel key is a peer's, that the VPN's load balancer has an address, that
 /etc/resolver sends the cluster's names to the tunnel, and that the
 registry answers by its real name. Each failure says how to fix it.
 
