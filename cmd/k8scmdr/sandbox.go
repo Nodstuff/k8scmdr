@@ -625,8 +625,10 @@ func clusterNames() []string {
 	all, _ := filepath.Glob(filepath.Join(dir, "kubeconfig", "*.yaml"))
 	var names []string
 	for _, p := range all {
-		if !strings.HasSuffix(p, ".vpn.yaml") {
-			names = append(names, strings.TrimSuffix(filepath.Base(p), ".yaml"))
+		// A cluster name has no dot; NAME.vpn.yaml and NAME.as-ID.yaml are
+		// other ways into cluster NAME, not clusters.
+		if n := strings.TrimSuffix(filepath.Base(p), ".yaml"); !strings.Contains(n, ".") {
+			names = append(names, n)
 		}
 	}
 	return names
