@@ -61,8 +61,13 @@ variable "owner" {
   type = string
 }
 
+variable "domain" {
+  description = "<cluster>.<zone>: the names the cluster's wildcard certificate covers."
+  type        = string
+}
+
 variable "hosted_zone_id" {
-  description = "Route53 zone for dns.zone, found by k8scmdr. Empty until the zone is delegated; then cert-manager gets DNS-01 access to it."
+  description = "Route53 zone for dns.zone, found by k8scmdr. Empty until the zone is delegated; then the k8scmdr-acme role may write the wildcard's DNS-01 record in it."
   type        = string
   default     = ""
 }

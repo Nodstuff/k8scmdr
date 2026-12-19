@@ -5,10 +5,12 @@ metadata:
   namespace: {{ .Release.Namespace }}
 ---
 # The reaper deletes whole sandboxes: their namespaces (and the ones their
-# apps made), and, by uninstalling their releases, the cluster-scoped objects
-# those made; and their tenants' records in the core. It may read and
-# delete anything, but writes only namespaces' expiry, secrets (Helm's
-# release records, the NATS accounts) and pods (to nudge NATS to reload).
+# apps made), and, by uninstalling their releases, whatever those made,
+# cluster-scoped objects included; and their tenants' records in the core.
+# A release may hold any kind, and Helm watches each object until it is
+# gone, so the reaper may read and delete anything. It writes nothing
+# cluster-wide: Helm only logs that it could not mark a release
+# uninstalling, then deletes its records.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -17,9 +19,6 @@ rules:
   - apiGroups: ["*"]
     resources: ["*"]
     verbs: [get, list, watch, delete, deletecollection]
-  - apiGroups: [""]
-    resources: [namespaces, secrets, pods]
-    verbs: [update, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -62,6 +61,38 @@ subjects:
   - kind: ServiceAccount
     name: k8scmdr-reaper
     namespace: {{ .Release.Namespace }}
+{{- with .Values.core }}
+---
+# Deleting a tenant removes its NATS account from the list and nudges the
+# NATS pods to reload it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: k8scmdr-reaper
+  namespace: {{ .namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ .natsAccounts | quote }}]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: k8scmdr-reaper
+  namespace: {{ .namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: k8scmdr-reaper
+subjects:
+  - kind: ServiceAccount
+    name: k8scmdr-reaper
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap

@@ -158,6 +158,9 @@ func Deploy(ctx context.Context, e *Env, o Options) (*Result, error) {
 	if err := ensureNamespace(ctx, e, s, o.Project, expires); err != nil {
 		return nil, err
 	}
+	if err := platform.ApplyNetworkPolicy(ctx, e.Core.Kube, ns, isolation(s.Name)); err != nil {
+		return nil, fmt.Errorf("isolating namespace %s: %w", ns, err)
+	}
 
 	needs, err := project.Needs(o.Project, s, d)
 	if err != nil {
@@ -237,6 +240,9 @@ func Deploy(ctx context.Context, e *Env, o Options) (*Result, error) {
 			return nil, fmt.Errorf("installing %s: %w", plan.Release, ce)
 		}
 		return nil, fmt.Errorf("installing %s: %w (see `k8scmdr status %s`)", plan.Release, err, s.Name)
+	}
+	if err := isolateOwned(ctx, e, s.Name); err != nil {
+		return nil, err
 	}
 	e.logf("→ waiting up to %s for its workloads\n", InstallTimeout-time.Since(start).Round(time.Second))
 	if err := WaitReady(ctx, e, s.Name, InstallTimeout-time.Since(start)); err != nil {

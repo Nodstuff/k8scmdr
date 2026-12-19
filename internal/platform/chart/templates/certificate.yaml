@@ -1,6 +1,40 @@
 {{- if .Values.tls.enabled }}
 {{- $domain := printf "%s.%s" .Values.cluster .Values.zone }}
 {{- $server := ternary "https://acme-staging-v02.api.letsencrypt.org/directory" "https://acme-v02.api.letsencrypt.org/directory" .Values.tls.staging }}
+# The Issuer reaches Route53 as the IAM role k8scmdr-<cluster>-acme, which
+# only this service account may assume. cert-manager itself has no AWS
+# role, so an Issuer in any other namespace gets none.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: k8scmdr-acme
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: k8scmdr-acme-token
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [k8scmdr-acme]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: k8scmdr-acme-token
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: k8scmdr-acme-token
+subjects:
+  - kind: ServiceAccount
+    name: cert-manager
+    namespace: cert-manager
+---
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
@@ -19,6 +53,11 @@ spec:
           route53:
             region: {{ required "tls.region is required" .Values.tls.region | quote }}
             hostedZoneID: {{ required "tls.hostedZoneID is required" .Values.tls.hostedZoneID | quote }}
+            role: {{ required "tls.role is required" .Values.tls.role | quote }}
+            auth:
+              kubernetes:
+                serviceAccountRef:
+                  name: k8scmdr-acme
 ---
 # One wildcard per cluster keeps us far below Let's Encrypt's 50 per week.
 apiVersion: cert-manager.io/v1

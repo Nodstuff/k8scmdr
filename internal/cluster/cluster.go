@@ -561,6 +561,7 @@ func Vars(c *v1alpha1.Cluster) map[string]any {
 		"admin_role":                   c.Annotations[AnnotationAdminRole],
 		"addon_versions":               addonVersions(c.Annotations[AnnotationAddonVersions]),
 		"registry_host":                registryHost(c),
+		"domain":                       c.Name + "." + c.Spec.DNS.Zone,
 		"owner":                        c.Spec.Owner,
 		"hosted_zone_id":               c.Status.HostedZoneID,
 		"external_secrets":             c.Spec.Operators != nil && c.Spec.Operators.ExternalSecrets != nil,

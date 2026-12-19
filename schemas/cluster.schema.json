@@ -610,7 +610,7 @@
             },
             "externalSecrets": {
               "additionalProperties": false,
-              "description": "ExternalSecrets runs external-secrets in external-secrets, with a\nClusterSecretStore named aws-secrets-manager and one named\naws-parameter-store. Their AWS access is limited to secrets named\nk8scmdr/\u003ccluster\u003e/* and parameters named /k8scmdr/\u003ccluster\u003e/*.",
+              "description": "ExternalSecrets runs external-secrets in external-secrets, with a\nClusterSecretStore named aws-secrets-manager and one named\naws-parameter-store. Their AWS access is limited to secrets named\nk8scmdr/\u003ccluster\u003e/* and parameters named /k8scmdr/\u003ccluster\u003e/*, and\nevery namespace may use them: any tenant can read all of those.",
               "properties": {
                 "version": {
                   "description": "Version of the operator's Helm chart. Empty: the version this k8scmdr\npins.",

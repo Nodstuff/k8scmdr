@@ -32,7 +32,7 @@ func publicCluster(hosts ...v1alpha1.PublicHostname) *v1alpha1.Cluster {
 }
 
 func TestPublicGatewayInTheChart(t *testing.T) {
-	tls := &TLSOptions{Email: "ops@example.com", HostedZoneID: "Z123", Region: "eu-west-2"}
+	tls := &TLSOptions{Email: "ops@example.com", HostedZoneID: "Z123", Region: "eu-west-2", Role: "arn:aws:iam::111122223333:role/k8scmdr-dev-acme"}
 	c := publicCluster(
 		v1alpha1.PublicHostname{Name: "shop", Namespaces: []string{"shop"}},
 		v1alpha1.PublicHostname{Name: "login", Namespaces: []string{"portus-system"}},

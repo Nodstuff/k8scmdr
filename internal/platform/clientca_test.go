@@ -86,7 +86,7 @@ func TestSyncClientCARefusesAConfigMapItDidNotMake(t *testing.T) {
 func TestClientCertificatesOnTheGateway(t *testing.T) {
 	spec := &v1alpha1.GatewaySpec{ClientCertificates: &v1alpha1.ClientCertificates{TrustBundles: []string{"a"}}}
 	c := &v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Gateway: spec}}
-	tls := &TLSOptions{Email: "ops@example.com", HostedZoneID: "Z123", Region: "eu-west-2"}
+	tls := &TLSOptions{Email: "ops@example.com", HostedZoneID: "Z123", Region: "eu-west-2", Role: "arn:aws:iam::111122223333:role/k8scmdr-dev-acme"}
 	o := Options{Cluster: "dev", Zone: "sbx.example.com", Gateway: GatewayFor(c, v1alpha1.GatewayPortus), TLS: tls}
 	out := render(t, o)
 	for _, want := range []string{"frontend:", "default:", "mode: AllowInsecureFallback", "name: k8scmdr-client-ca"} {

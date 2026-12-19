@@ -62,6 +62,7 @@ func TestOwnsNamespace(t *testing.T) {
 	for name, want := range map[string]bool{
 		"default": true, "kube-system": true, "kube-public": true, "kube-anything": true,
 		"k8scmdr-system": true, "cert-manager": true, "envoy-gateway-system": true, "portus-system": true,
+		"cnpg-system": true, "external-secrets": true,
 		"sbx-demo": false, "app-demo": false, "kubernetes": false,
 	} {
 		if got := OwnsNamespace(name); got != want {

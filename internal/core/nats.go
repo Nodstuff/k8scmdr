@@ -23,9 +23,10 @@ import (
 
 const (
 	natsRelease = "core-nats"
-	// natsAccounts holds the account list. k8scmdr owns it, not Helm, so
-	// an upgrade never drops tenants; the chart's reloader watches it.
-	natsAccounts = "core-nats-accounts"
+	// NATSAccounts, in Namespace, holds the account list. k8scmdr owns it,
+	// not Helm, so an upgrade never drops tenants; the chart's reloader
+	// watches it.
+	NATSAccounts = "core-nats-accounts"
 	adminAccount = "K8SCMDR"
 )
 
@@ -63,7 +64,7 @@ func (natsProvider) Components(_ *Env, spec v1alpha1.ClusterCore) []platform.Com
 			},
 			"podTemplate": map[string]any{"patch": []any{map[string]any{
 				"op": "add", "path": "/spec/volumes/-",
-				"value": map[string]any{"name": "accounts", "secret": map[string]any{"secretName": natsAccounts}},
+				"value": map[string]any{"name": "accounts", "secret": map[string]any{"secretName": NATSAccounts}},
 			}}},
 			// The chart copies the server's /etc/ mounts into the reloader.
 			"container": map[string]any{"patch": addMount},
@@ -82,7 +83,7 @@ type account struct {
 }
 
 func (natsProvider) Prepare(ctx context.Context, e *Env) error {
-	_, err := e.Kube.CoreV1().Secrets(Namespace).Get(ctx, natsAccounts, metav1.GetOptions{})
+	_, err := e.Kube.CoreV1().Secrets(Namespace).Get(ctx, NATSAccounts, metav1.GetOptions{})
 	if !apierrors.IsNotFound(err) {
 		return err
 	}
@@ -103,7 +104,7 @@ func accountsSecret(accts map[string]account) (*corev1.Secret, error) {
 		return nil, err
 	}
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: natsAccounts, Namespace: Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: NATSAccounts, Namespace: Namespace},
 		Data: map[string][]byte{
 			"accounts.json": js,
 			"accounts.conf": []byte(accountsConf(accts)),
@@ -143,13 +144,13 @@ func orDefault(s, d string) string {
 func updateAccounts(ctx context.Context, e *Env, change func(map[string]account)) error {
 	secrets := e.Kube.CoreV1().Secrets(Namespace)
 	return wait.ExponentialBackoffWithContext(ctx, wait.Backoff{Steps: 5, Duration: 200 * time.Millisecond, Factor: 2}, func(ctx context.Context) (bool, error) {
-		cur, err := secrets.Get(ctx, natsAccounts, metav1.GetOptions{})
+		cur, err := secrets.Get(ctx, NATSAccounts, metav1.GetOptions{})
 		if err != nil {
 			return false, err
 		}
 		accts := map[string]account{}
 		if err := json.Unmarshal(cur.Data["accounts.json"], &accts); err != nil {
-			return false, fmt.Errorf("%s: %w", natsAccounts, err)
+			return false, fmt.Errorf("%s: %w", NATSAccounts, err)
 		}
 		change(accts)
 		next, err := accountsSecret(accts)
@@ -213,7 +214,7 @@ func (p natsProvider) CreateTenant(ctx context.Context, e *Env, t Tenant, prev m
 
 func (p natsProvider) DeleteTenant(ctx context.Context, e *Env, t Tenant) error {
 	acct := strings.ToUpper(ident("T_", t.Name))
-	cur, err := e.Kube.CoreV1().Secrets(Namespace).Get(ctx, natsAccounts, metav1.GetOptions{})
+	cur, err := e.Kube.CoreV1().Secrets(Namespace).Get(ctx, NATSAccounts, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}

@@ -227,7 +227,7 @@ Terraform.
 
 | Release | What it does |
 |---|---|
-| cert-manager | Issues `*.<cluster>.<zone>` from Let's Encrypt (DNS-01) once `dns.zone` exists as a public Route53 zone in the account. Until then sandboxes get HTTP only. |
+| cert-manager | Issues `*.<cluster>.<zone>` from Let's Encrypt (DNS-01) once `dns.zone` exists as a public Route53 zone in the account. Until then sandboxes get HTTP only. Only the platform's Issuer reaches Route53, as the IAM role `k8scmdr-<cluster>-acme`, which may write nothing but `_acme-challenge.<cluster>.<zone>`; cert-manager has no AWS role of its own, so an Issuer in another namespace gets no Route53 access. |
 | zot | The in-cluster registry. Every node's containerd serves `registry.<cluster>.<zone>/…` from it, so pods use the same image name you pushed. Pushing needs no login unless `registry.pushAuth` is set; see [sharing.md](sharing.md#the-registrys-login). |
 | the reaper | Deletes sandboxes whose lifetime has passed; see [sandboxes.md](sandboxes.md). |
 | the VPN | With `vpn: {}`: WireGuard and DNS; see [sharing.md](sharing.md). |
@@ -243,6 +243,29 @@ NetworkPolicy is enforced: the VPC CNI add-on runs with
 `enableNetworkPolicy`. (EKS leaves it off by default, and then accepts every
 NetworkPolicy and ignores it.) The registry route takes request bodies up to
 100 GiB, so large image layers push through the gateway.
+
+k8scmdr's own NetworkPolicies admit only ingress it knows a caller for:
+
+| Policy | Admits |
+|---|---|
+| `k8scmdr-sandbox`, in each sandbox's namespaces | The sandbox's own namespaces, the gateway (Portus's data planes and pods, Envoy's proxies), the VPN server and, to port 8000 (an instance's status), `cnpg-system`, so the CloudNativePG operator manages a sandbox's Postgres `Cluster`. `up` writes it before anything else is installed, and again in the namespaces the release made. Other sandboxes and other namespaces reach a sandbox through the gateway, by its hostnames. |
+| `k8scmdr-core`, in `k8scmdr-core` | The core itself; the reaper, to Postgres, NATS and Dex's gRPC API; the gateway, to Dex's issuer; and, to Postgres and NATS, sandboxes' namespaces, the namespaces in `spec.access.namespaced` and the VPN server. Dex's gRPC API has no authentication, so nothing else reaches it. |
+
+- The kubelet's probes and `kubectl port-forward` are not filtered, so
+  k8scmdr itself, which reaches the core through port-forwards, needs no
+  rule.
+- Full VPN peers reach Services through the VPN server, which masquerades,
+  so they pass both policies as it does.
+- Policies add up. A sandbox that must admit more, such as an admission
+  webhook the API server calls, adds its own NetworkPolicy beside
+  `k8scmdr-sandbox`.
+- An app outside a sandbox that holds a tenant's credentials reaches
+  Postgres and NATS only from a namespace listed in `spec.access.namespaced`.
+- A sandbox deployed by an earlier k8scmdr gets its policy at its next `up`.
+- The registry has no policy. Nodes pull through its NodePort, so their
+  connections come from node addresses, which the VPC CNI takes from the
+  same subnets as pods: a rule that admits the nodes admits every pod. Set
+  `spec.registry.pushAuth` to stop pods pushing.
 
 ## Operators
 
@@ -301,6 +324,12 @@ describes this setup):
 |---|---|
 | `aws-secrets-manager` | Secrets Manager, in the cluster's region |
 | `aws-parameter-store` | Parameter Store, in the cluster's region |
+
+Both stores serve every namespace. Anyone who may create an
+`ExternalSecret`, which includes every sandbox's owner and every namespaced
+identity, can read every `k8scmdr/<cluster>/*` secret and parameter, not
+only their own. Keep a secret that one tenant must not see out of the
+cluster's names, or out of a cluster other tenants use.
 
 ```yaml
 apiVersion: external-secrets.io/v1

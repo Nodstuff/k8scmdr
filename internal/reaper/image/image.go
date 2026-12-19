@@ -32,11 +32,13 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+	"github.com/Nodstuff/k8scmdr/internal/core"
 	"github.com/Nodstuff/k8scmdr/internal/kube"
 	"github.com/Nodstuff/k8scmdr/internal/platform"
 )
@@ -133,13 +135,16 @@ func options(ctx context.Context, d dialer, auth authn.Authenticator) []remote.O
 }
 
 // Push writes img to the cluster's registry as Repository:tag, dialing
-// through d.
-func Push(ctx context.Context, d dialer, auth authn.Authenticator, img v1.Image, tag string) error {
+// through d, and returns its digest.
+func Push(ctx context.Context, d dialer, auth authn.Authenticator, img v1.Image, tag string) (v1.Hash, error) {
 	ref, err := name.ParseReference(registryHost+"/"+Repository+":"+tag, name.Insecure)
 	if err != nil {
-		return err
+		return v1.Hash{}, err
 	}
-	return remote.Write(ref, img, options(ctx, d, auth)...)
+	if err := remote.Write(ref, img, options(ctx, d, auth)...); err != nil {
+		return v1.Hash{}, err
+	}
+	return img.Digest()
 }
 
 // Prune deletes every reaper image but keep's, so each upgrade does not
@@ -196,10 +201,11 @@ func Install(ctx context.Context, helm *platform.Installer, cfg *rest.Config, k 
 	fwd := kube.NewForwarder(cfg, k, platform.Namespace, "zot", 5000, nil)
 	defer fwd.Reset()
 	fmt.Fprintf(log, "reaper: pushing %s:%s to the cluster's registry\n", Repository, tag)
-	if err := Push(ctx, fwd, auth, img, tag); err != nil {
+	digest, err := Push(ctx, fwd, auth, img, tag)
+	if err != nil {
 		return fmt.Errorf("pushing the reaper: %w", err)
 	}
-	cluster, err := yaml.Marshal(c)
+	values, err := chartValues(c, digest)
 	if err != nil {
 		return err
 	}
@@ -211,11 +217,7 @@ func Install(ctx context.Context, helm *platform.Installer, cfg *rest.Config, k 
 		Release:   Release,
 		Namespace: platform.Namespace,
 		Files:     files,
-		Values: map[string]any{
-			"image":       fmt.Sprintf("registry.%s.%s/%s:%s", c.Name, c.Spec.DNS.Zone, Repository, tag),
-			"configMap":   platform.ReaperConfigMap,
-			"clusterYAML": string(cluster),
-		},
+		Values:    values,
 	})
 	if err != nil {
 		return err
@@ -226,4 +228,35 @@ func Install(ctx context.Context, helm *platform.Installer, cfg *rest.Config, k 
 		fmt.Fprintf(log, "reaper: removing old images: %v\n", err)
 	}
 	return nil
+}
+
+// chartValues are the reaper chart's values for cluster c.
+//
+// The image is pinned by digest, not tag: unless spec.registry.pushAuth is
+// set anyone in the cluster can push, and so replace a tag, and the reaper
+// can delete nearly anything.
+//
+// The Cluster record holds only what the reaper reads (name, spec, hosted
+// zone). Its hash restarts the pod, so status written on every `cluster up`
+// (conditions, the API allowlist) must not change it.
+func chartValues(c *v1alpha1.Cluster, digest v1.Hash) (map[string]any, error) {
+	rec := v1alpha1.Cluster{
+		TypeMeta:   c.TypeMeta,
+		ObjectMeta: metav1.ObjectMeta{Name: c.Name},
+		Spec:       c.Spec,
+		Status:     v1alpha1.ClusterStatus{HostedZoneID: c.Status.HostedZoneID},
+	}
+	cluster, err := yaml.Marshal(&rec)
+	if err != nil {
+		return nil, err
+	}
+	v := map[string]any{
+		"image":       fmt.Sprintf("registry.%s.%s/%s@%s", c.Name, c.Spec.DNS.Zone, Repository, digest),
+		"configMap":   platform.ReaperConfigMap,
+		"clusterYAML": string(cluster),
+	}
+	if len(c.Spec.Core) > 0 {
+		v["core"] = map[string]any{"namespace": core.Namespace, "natsAccounts": core.NATSAccounts}
+	}
+	return v, nil
 }

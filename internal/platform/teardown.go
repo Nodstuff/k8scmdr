@@ -158,8 +158,10 @@ func (in *Installer) deleteNamespaces(ctx context.Context, k kubernetes.Interfac
 
 // OwnsNamespace says whether name is a namespace Kubernetes or the platform
 // owns: the system ones (default, kube-*), k8scmdr's own, and those of its
-// add-ons. A sandbox never owns these, whatever their labels say.
+// add-ons and operators. A sandbox never owns these, whatever their labels
+// say.
 func OwnsNamespace(name string) bool {
 	return slices.Contains(keepNamespaces, name) || strings.HasPrefix(name, "kube-") ||
-		slices.Contains([]string{Namespace, "cert-manager", envoyNamespace, portusNamespace}, name)
+		slices.Contains([]string{Namespace, "cert-manager", envoyNamespace, portusNamespace}, name) ||
+		slices.ContainsFunc(allOperators, func(op operator) bool { return op.Namespace == name })
 }

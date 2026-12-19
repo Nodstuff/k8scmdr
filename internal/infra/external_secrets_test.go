@@ -41,3 +41,33 @@ func TestExternalSecretsRoleIsScopedToTheCluster(t *testing.T) {
 		t.Error("the role must carry only the two scoped statements")
 	}
 }
+
+// Only the platform's Issuer, through its service account, may write the
+// wildcard's challenge record, and nothing else in a zone other clusters
+// may share. The platform builds the role's ARN from its name.
+func TestACMERoleIsScopedToTheCluster(t *testing.T) {
+	dir := t.TempDir()
+	if err := Extract(ModuleEKS, dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "main.tf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tf := string(b)
+	for _, want := range []string{
+		`name               = "${local.aws_name}-acme"`,
+		`values   = ["system:serviceaccount:k8scmdr-system:k8scmdr-acme"]`,
+		`variable = "${module.eks.oidc_provider}:aud"`,
+		`variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"`,
+		`values   = ["_acme-challenge.${lower(trimsuffix(var.domain, "."))}"]`,
+		`values   = ["TXT"]`,
+	} {
+		if !strings.Contains(tf, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if strings.Contains(tf, "attach_cert_manager_policy") || strings.Contains(tf, `namespace       = "cert-manager"`) {
+		t.Error("cert-manager itself must get no AWS role: any namespace's Issuer could use it")
+	}
+}

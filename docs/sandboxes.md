@@ -20,7 +20,10 @@ k8scmdr                        # the TUI
 1. Installs the cluster's gateway, if it has none yet (see
    [clusters.md](clusters.md#gateway)).
 2. Creates the namespace `sbx-<name>`, labelled with its sandbox, owner and
-   Project.
+   Project, and the NetworkPolicy `k8scmdr-sandbox`, which admits only the
+   sandbox's own namespaces, the gateway, the VPN and the CloudNativePG
+   operator (see
+   [clusters.md](clusters.md#the-platform)).
 3. Creates one tenant on the shared services that are in `tenant` mode.
    Each service's details go into the Secret `k8scmdr-<svc>` in the
    namespace.
@@ -36,7 +39,8 @@ k8scmdr                        # the TUI
    waits for the Deployments and StatefulSets itself, 20 minutes in all. It
    does not use `--wait`, which runs post-install hooks only once the
    workloads are ready: a chart whose pods wait on a post-install migration
-   would never come up.
+   would never come up. Namespaces the release made get `k8scmdr-sandbox`
+   too.
 
 What a deploy generates (`{{ random }}` values, image tags, the spec) is kept
 in the Secret `k8scmdr-sandbox` in the namespace, so running `up` or
@@ -85,8 +89,9 @@ it leaves the namespace and says why, and `status` shows the same list.
 
 - Its `k8scmdr.dev/owner` label is missing or equals the sandbox's owner.
 - It is not `default`, `kube-*`, `k8scmdr-system`, `k8scmdr-core`, a platform
-  add-on's namespace (`cert-manager`, `envoy-gateway-system`,
-  `portus-system`), or any `sbx-*` namespace.
+  add-on's or operator's namespace (`cert-manager`, `envoy-gateway-system`,
+  `portus-system`, `cnpg-system`, `external-secrets`), or any `sbx-*`
+  namespace.
 - It was not created before the sandbox. Labelling an old namespace does
   not hand it to a sandbox.
 - The sandbox still exists. A namespace labelled for a sandbox that is gone
@@ -115,8 +120,12 @@ expires the sandbox; only `sbx-<name>` does.
 The reaper is a small linux/arm64 binary (`cmd/k8scmdr-reaper`) carried
 inside k8scmdr. `cluster up` pushes it as a one-layer image to the cluster's
 own registry, so it needs no public registry and always matches the k8scmdr
-that installed it. Its ClusterRole may read and delete anything, and write
-only namespaces, Secrets and pods.
+that installed it. The pod names the image by digest, so pushing over its
+tag changes nothing. It restarts only when the reaper or the Cluster's spec
+changes. Its ClusterRole may read and delete anything, because a release may
+hold any kind; it writes only the gateway's client-CA ConfigMap in
+`k8scmdr-system` and, in `k8scmdr-core`, the NATS account list and the NATS
+pods it nudges to reload it.
 
 ## The TUI
 

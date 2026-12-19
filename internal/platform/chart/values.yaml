@@ -41,6 +41,8 @@ tls:
   email: ""
   hostedZoneID: ""
   region: ""
+  # The IAM role the Issuer assumes for Route53 (k8scmdr-<cluster>-acme).
+  role: ""
   # staging avoids Let's Encrypt rate limits while testing.
   staging: false
 # vpn: a WireGuard server behind an internet-facing NLB (UDP), plus a DNS

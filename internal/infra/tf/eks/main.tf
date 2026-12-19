@@ -230,23 +230,80 @@ module "ebs_csi_pod_identity" {
   attach_aws_ebs_csi_policy = true
 }
 
-# DNS-01 for the wildcard certificate: cert-manager may write TXT records in
-# the cluster's zone only. Created once the zone exists in Route53.
-module "cert_manager_pod_identity" {
-  source  = "terraform-aws-modules/eks-pod-identity/aws"
-  version = "~> 2.0"
-  count   = var.hosted_zone_id == "" ? 0 : 1
+# DNS-01 for the wildcard certificate. Only the Issuer in k8scmdr-system can
+# use this role: cert-manager assumes it with a token for the k8scmdr-acme
+# service account there, so an Issuer in any other namespace gets no AWS
+# access. It may write only the TXT record that proves *.<domain>, since
+# several clusters may share the zone. Created once the zone exists in
+# Route53. An exact name: the platform chart's Issuer names it.
+resource "aws_iam_role" "acme" {
+  count = var.hosted_zone_id == "" ? 0 : 1
 
-  name                          = "${local.aws_name}-cert-manager"
-  use_name_prefix               = length("${local.aws_name}-cert-manager-") <= local.max_name_prefix
-  attach_cert_manager_policy    = true
-  cert_manager_hosted_zone_arns = ["arn:aws:route53:::hostedzone/${var.hosted_zone_id}"]
+  name               = "${local.aws_name}-acme"
+  assume_role_policy = data.aws_iam_policy_document.acme_trust[0].json
+}
 
-  associations = {
-    cert-manager = {
-      cluster_name    = module.eks.cluster_name
-      namespace       = "cert-manager"
-      service_account = "cert-manager"
+data "aws_iam_policy_document" "acme_trust" {
+  count = var.hosted_zone_id == "" ? 0 : 1
+
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [module.eks.oidc_provider_arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "${module.eks.oidc_provider}:sub"
+      values   = ["system:serviceaccount:k8scmdr-system:k8scmdr-acme"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "${module.eks.oidc_provider}:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "acme" {
+  count = var.hosted_zone_id == "" ? 0 : 1
+
+  name   = "route53-dns01"
+  role   = aws_iam_role.acme[0].id
+  policy = data.aws_iam_policy_document.acme[0].json
+}
+
+data "aws_iam_policy_document" "acme" {
+  count = var.hosted_zone_id == "" ? 0 : 1
+
+  statement {
+    sid       = "GetChange"
+    actions   = ["route53:GetChange"]
+    resources = ["arn:aws:route53:::change/*"]
+  }
+  statement {
+    sid       = "FindZone"
+    actions   = ["route53:ListHostedZonesByName"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "ListRecords"
+    actions   = ["route53:ListResourceRecordSets"]
+    resources = ["arn:aws:route53:::hostedzone/${var.hosted_zone_id}"]
+  }
+  statement {
+    sid       = "ChallengeRecordOnly"
+    actions   = ["route53:ChangeResourceRecordSets"]
+    resources = ["arn:aws:route53:::hostedzone/${var.hosted_zone_id}"]
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
+      values   = ["_acme-challenge.${lower(trimsuffix(var.domain, "."))}"]
+    }
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsRecordTypes"
+      values   = ["TXT"]
     }
   }
 }
