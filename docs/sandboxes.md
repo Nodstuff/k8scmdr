@@ -12,8 +12,10 @@ k8scmdr                        # the TUI
 ```
 
 `-c CLUSTER` is needed only when this machine knows more than one cluster.
-`--name` sets the sandbox's name (default `<user>-<project>`). Without
-`--source`, nothing is built and the chart's own images run.
+`--name` sets the sandbox's name (default `<user>-<project>`, with `<user>`
+your name on the cluster, cut short when the name would pass 20
+characters). `up` refuses a name already used by a sandbox of another
+Project. Without `--source`, nothing is built and the chart's own images run.
 
 ## What `up` does
 

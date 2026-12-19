@@ -144,6 +144,10 @@ func Deploy(ctx context.Context, e *Env, o Options) (*Result, error) {
 		}
 		s.Spec.Owner = prev.Sandbox.Spec.Owner
 	}
+	if prev.Sandbox != nil && prev.Sandbox.Spec.Project != s.Spec.Project {
+		return nil, fmt.Errorf("sandbox %s on %s runs project %q, not %q; give this one another name with --name, or delete that one first with `k8scmdr down %s`",
+			s.Name, c.Name, prev.Sandbox.Spec.Project, s.Spec.Project, s.Name)
+	}
 
 	d := project.NewData(s.Name, s.Spec.Owner, c.Name, e.Core.Domain())
 	d.Random = project.NewRandoms(prev.Randoms)

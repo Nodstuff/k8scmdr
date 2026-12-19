@@ -66,3 +66,24 @@ func TestUpFromAFileRefusesTheFlagsItWouldIgnore(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultSandboxName(t *testing.T) {
+	for _, tc := range []struct{ user, proj, want string }{
+		{"alice", "myapp", "alice-myapp"},
+		{"Alice.Smith", "api", "alice-smith-api"},
+		{"christopher", "billing-api", "christop-billing-api"},
+		{"christopher", "billing-worker", "chris-billing-worker"},
+		{"", "myapp", "me-myapp"},
+	} {
+		got := defaultSandboxName(tc.user, tc.proj)
+		if got != tc.want {
+			t.Errorf("defaultSandboxName(%q, %q) = %q, want %q", tc.user, tc.proj, got, tc.want)
+		}
+	}
+	a := defaultSandboxName("alice", "payments-reconciler")
+	b := defaultSandboxName("alice", "payments-reconciliation")
+	c := defaultSandboxName("bob", "payments-reconciler")
+	if a == b || a == c || len(a) > 20 || !strings.HasPrefix(a, "payments-recon") {
+		t.Errorf("long Project names: %q, %q, %q; want distinct names of at most 20 characters", a, b, c)
+	}
+}

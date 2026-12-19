@@ -178,7 +178,9 @@ func newFixture(t *testing.T, user string, rec Record, nss ...corev1.Namespace) 
 		},
 	}
 	if rec.Release != "" {
-		rec.Sandbox = &v1alpha1.Sandbox{}
+		if rec.Sandbox == nil {
+			rec.Sandbox = &v1alpha1.Sandbox{}
+		}
 		if err := save(context.Background(), f.e, "sbx-app", &rec); err != nil {
 			t.Fatal(err)
 		}

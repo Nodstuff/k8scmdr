@@ -1,8 +1,11 @@
 package sandbox
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 	"github.com/Nodstuff/k8scmdr/internal/build"
@@ -37,5 +40,22 @@ func TestRepoPaths(t *testing.T) {
 	})
 	if strings.Join(got, ",") != "tom/api,tom/ui" {
 		t.Fatalf("repoPaths = %v", got)
+	}
+}
+
+func TestDeployRefusesASandboxOfAnotherProject(t *testing.T) {
+	prev := &v1alpha1.Sandbox{Spec: v1alpha1.SandboxSpec{Project: "billing-api", Owner: "alice"}}
+	f := newFixture(t, "alice", Record{Release: "demo", Sandbox: prev}, ownNS())
+	s := &v1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "app"}, Spec: v1alpha1.SandboxSpec{Project: "billing-worker"}}
+	_, err := Deploy(context.Background(), f.e, Options{Sandbox: s})
+	if err == nil || !strings.Contains(err.Error(), `runs project "billing-api"`) || !strings.Contains(err.Error(), "--name") {
+		t.Fatalf("err = %v, want a refusal naming the other project and --name", err)
+	}
+	ns, err := f.k.CoreV1().Namespaces().Get(context.Background(), "sbx-app", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ns.Annotations[AnnotationExpiresAt]; ok {
+		t.Error("the namespace was changed before the refusal")
 	}
 }

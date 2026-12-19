@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -178,7 +178,11 @@ func upWith(ctx context.Context, e *sandbox.Env, o upOpts, s *v1alpha1.Sandbox, 
 	}
 	if s == nil {
 		if o.name == "" {
-			o.name = defaultSandboxName(o.project)
+			me, err := sandbox.Me(ctx, e)
+			if err != nil {
+				return nil, nil, err
+			}
+			o.name = defaultSandboxName(me, o.project)
 		}
 		if o.source != "" {
 			abs, err := filepath.Abs(expandTilde(o.source))
@@ -263,15 +267,24 @@ func expandTilde(p string) string {
 	return p
 }
 
-// defaultSandboxName is <user>-<project>, cut to fit a sandbox name.
-func defaultSandboxName(proj string) string {
-	u := "me"
-	if cu, err := user.Current(); err == nil {
-		u = strings.ToLower(nonLabel.ReplaceAllString(strings.ToLower(cu.Username), "-"))
+// defaultSandboxName is <user>-<project>. When that is too long for a
+// sandbox name the user part is cut, not the project's, so two Projects
+// never share a default name; a Project name too long on its own is cut and
+// ends in a hash of the whole name.
+func defaultSandboxName(user, proj string) string {
+	u := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(user), "-"), "-")
+	if u == "" {
+		u = "me"
 	}
-	n := strings.Trim(u+"-"+proj, "-")
+	n := u + "-" + proj
 	if len(n) > 20 {
-		n = strings.TrimRight(n[:20], "-")
+		if keep := 20 - len(proj) - 1; keep >= 1 {
+			n = strings.TrimRight(u[:min(keep, len(u))], "-") + "-" + proj
+		} else {
+			h := fnv.New32a()
+			h.Write([]byte(n))
+			n = strings.TrimRight(proj[:14], "-") + fmt.Sprintf("-%05x", h.Sum32()&0xfffff)
+		}
 	}
 	if core.ValidateName(n) != nil {
 		return proj
