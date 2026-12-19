@@ -60,8 +60,10 @@ func (m Model) homeView(w, h int) string {
 			m.spin.View()+" "+m.th.dim.Render("Looking for sandboxes on your clusters…"))
 	}
 	var warn string
-	if m.rowsErr != nil {
-		warn = m.th.warnText.Render("⚠ "+trunc(firstLine(m.rowsErr.Error()), w-4)) + "\n"
+	for _, err := range []error{m.clustersErr, m.rowsErr} {
+		if err != nil {
+			warn += m.th.warnText.Render("⚠ "+trunc(firstLine(err.Error()), w-4)) + "\n"
+		}
 	}
 	if len(m.rows) == 0 {
 		return warn + m.emptyView(w, h-lipgloss.Height(warn))

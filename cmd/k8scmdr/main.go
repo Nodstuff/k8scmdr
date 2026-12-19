@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 
 	"github.com/Nodstuff/k8scmdr/internal/platform"
 	"github.com/Nodstuff/k8scmdr/internal/spec"
+	"github.com/Nodstuff/k8scmdr/internal/state"
 	"github.com/Nodstuff/k8scmdr/internal/tui"
 )
 
@@ -156,9 +158,17 @@ func listClusterRows(ctx context.Context) ([]tui.ClusterRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Records that cannot be read are left out; `cluster ls` names them.
 	list, err := m.List(ctx)
-	if err != nil && !unreadable(err) {
+	return clusterRows(ctx, list, err)
+}
+
+// clusterRows are the TUI's rows for the records List returned. Records it
+// could not read are named in the error that comes with the rest.
+func clusterRows(ctx context.Context, list []*v1alpha1.Cluster, err error) ([]tui.ClusterRow, error) {
+	var u *state.UnreadableError
+	if errors.As(err, &u) {
+		err = fmt.Errorf("cannot read the records %s; `k8scmdr cluster ls` says why", strings.Join(u.Keys(), ", "))
+	} else if err != nil {
 		return nil, err
 	}
 	rows := make([]tui.ClusterRow, 0, len(list))
@@ -169,7 +179,7 @@ func listClusterRows(ctx context.Context) ([]tui.ClusterRow, error) {
 			Gateway: installedGateway(ctx, c),
 		})
 	}
-	return rows, nil
+	return rows, err
 }
 
 // installedGateway is the gateway a ready cluster runs, or "" when it has

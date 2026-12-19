@@ -59,12 +59,18 @@ type UnreadableError struct {
 	Errs map[string]error // by record location
 }
 
-func (e *UnreadableError) Error() string {
+// Keys are the locations of the records that could not be read, sorted.
+func (e *UnreadableError) Keys() []string {
 	keys := make([]string, 0, len(e.Errs))
 	for k := range e.Errs {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	return keys
+}
+
+func (e *UnreadableError) Error() string {
+	keys := e.Keys()
 	msgs := make([]string, 0, len(keys))
 	for _, k := range keys {
 		msgs = append(msgs, fmt.Sprintf("%s: %v", k, e.Errs[k]))

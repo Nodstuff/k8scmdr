@@ -113,6 +113,20 @@ func TestHomeListsSandboxesWithExpiryAndPreview(t *testing.T) {
 	}
 }
 
+func TestClustersPartlyReadShowsTheRestAndWhatWasSkipped(t *testing.T) {
+	be := fakeBackend()
+	be.Clusters = func(context.Context) ([]ClusterRow, error) {
+		return []ClusterRow{{Name: "dev", Phase: "Ready", Region: "eu-west-2"}},
+			errors.New("cannot read the records clusters/old/cluster.yaml; `k8scmdr cluster ls` says why")
+	}
+	m := start(t, be)
+	m = run(t, m, m.(Model).loadClusters())
+	out := plain(m)
+	if !strings.Contains(out, "eu-west-2") || !strings.Contains(out, "clusters/old/cluster.yaml") {
+		t.Errorf("want the readable cluster and the unreadable record's key:\n%s", out)
+	}
+}
+
 func TestEmptyStateOffersNew(t *testing.T) {
 	be := fakeBackend()
 	be.Sandboxes = func(context.Context) ([]SandboxRow, error) { return nil, nil }
