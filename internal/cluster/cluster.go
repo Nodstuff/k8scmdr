@@ -5,10 +5,13 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,7 +27,9 @@ import (
 )
 
 // AnnotationAPIAllowlist holds the comma-separated CIDRs allowed to reach the
-// public API endpoint. Each `cluster up` adds the caller's address.
+// public API endpoint. Set in a Cluster file, it declares CIDRs to allow;
+// in the record, it is what `cluster up` applied: those and the caller's
+// address.
 const AnnotationAPIAllowlist = "k8scmdr.dev/api-allowlist"
 
 // AnnotationPublicAPI is "closed" once the public API endpoint is closed
@@ -64,6 +69,12 @@ type Manager struct {
 	// balancers the cluster's Kubernetes made are gone from AWS, so
 	// Terraform can delete the VPC.
 	LoadBalancersGone func(ctx context.Context, c *v1alpha1.Cluster) error
+	// ListSandboxes names the sandboxes on the cluster behind kubeconfig.
+	// Down refuses, unless forced, when it is nil or fails.
+	ListSandboxes func(ctx context.Context, kubeconfig string) ([]string, error)
+	// Version is this k8scmdr's version. Every record write carries it, and
+	// changes refuse a record a newer version wrote.
+	Version string
 
 	StateBucket   string
 	StateRegion   string
@@ -86,19 +97,33 @@ type Platform interface {
 	Teardown(ctx context.Context, c *v1alpha1.Cluster, kubeconfig string) error
 }
 
-// OperatorGuard is a Platform that can refuse a spec that turns an operator
-// off while objects of its kinds remain. Up asks before Terraform changes
-// anything, since turning external-secrets off also removes its IAM role.
-type OperatorGuard interface {
-	CheckOperators(ctx context.Context, prev, next *v1alpha1.Cluster, kubeconfig string) error
+// RemovalGuard is a Platform that can refuse a spec that turns an operator
+// or a core service off while something still uses it. Up asks before
+// Terraform changes anything, since turning external-secrets off also
+// removes its IAM role.
+type RemovalGuard interface {
+	CheckRemovals(ctx context.Context, prev, next *v1alpha1.Cluster, kubeconfig string) error
 }
 
-// List returns every cluster record.
+// PublicRecordRemover is a Platform that can remove the public DNS records
+// in c.Status.PublicRecords without reaching the cluster, for a Down that
+// cannot reach it.
+type PublicRecordRemover interface {
+	RemovePublicRecords(ctx context.Context, c *v1alpha1.Cluster) error
+}
+
+// List returns every readable cluster record. If some cannot be read it
+// returns the rest with a *state.UnreadableError naming them.
 func (m *Manager) List(ctx context.Context) ([]*v1alpha1.Cluster, error) {
 	return m.Store.List(ctx)
 }
 
 // Up creates the cluster, or brings an existing one in line with spec.
+//
+// The record keeps the spec Terraform last applied until this one is
+// applied: readers such as `cluster bootstrap`, `cluster down` and the
+// removal guards act on what the cluster is, not on what a failed run asked
+// for.
 func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Cluster, error) {
 	if spec.Spec.Provider != v1alpha1.ClusterProviderEKS {
 		return nil, fmt.Errorf("provider %q is not supported yet; only eks", spec.Spec.Provider)
@@ -108,6 +133,9 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 	}
 	if spec.Spec.AWS == nil {
 		return nil, errors.New("spec.aws is required for eks")
+	}
+	if err := m.checkPodIdentities(spec); err != nil {
+		return nil, err
 	}
 	id, err := m.Caller(ctx)
 	if err != nil {
@@ -123,15 +151,20 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 	switch {
 	case errors.Is(err, state.ErrNotFound):
 		c.CreationTimestamp = metav1.NewTime(m.now())
+		c.ResourceVersion = ""
 	case err != nil:
 		return nil, err
 	default:
+		if err := m.checkVersion(prev); err != nil {
+			return nil, err
+		}
 		if err := checkImmutable(prev, c); err != nil {
 			return nil, err
 		}
 		c.CreationTimestamp = prev.CreationTimestamp
 		c.Annotations = mergeAnnotations(prev.Annotations, c.Annotations)
-		c.Status = prev.Status
+		c.Status = *prev.Status.DeepCopy()
+		c.ResourceVersion = prev.ResourceVersion
 	}
 
 	if c.Spec.Owner == "" {
@@ -150,7 +183,10 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 	if err != nil {
 		return nil, fmt.Errorf("finding your public IP for the API allowlist: %w", err)
 	}
-	allow := addCIDR(c.Annotations[AnnotationAPIAllowlist], ip+"/32")
+	allow, err := apiAllowlist(spec.Annotations[AnnotationAPIAllowlist], ip)
+	if err != nil {
+		return nil, err
+	}
 	if c.Annotations == nil {
 		c.Annotations = map[string]string{}
 	}
@@ -165,8 +201,14 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 	keepClosed := closed && m.kubeconfigs().TunnelUp(c.Name)
 	if keepClosed {
 		c.Annotations[AnnotationPublicAPI] = "closed"
+		if prev != nil && prev.Spec.VPN != nil && c.Spec.VPN == nil {
+			return nil, errors.New("spec.vpn is removed while the API's public endpoint is closed, which would leave no way to reach the API; " +
+				"reopen the endpoint first: deactivate this machine's WireGuard tunnel and run `k8scmdr cluster up` with spec.vpn still set, then remove spec.vpn")
+		}
+		fmt.Fprintf(m.log(), "API endpoint: public endpoint closed; reached through this machine's VPN tunnel\n")
 	} else {
 		delete(c.Annotations, AnnotationPublicAPI)
+		fmt.Fprintf(m.log(), "API endpoint: public, open only to %s\n", allow)
 	}
 
 	if m.LookupZone != nil {
@@ -180,12 +222,12 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 		c.Status.HostedZoneID = id
 	}
 
-	if g, ok := m.Platform.(OperatorGuard); ok && prev != nil && removesOperator(prev, c) {
+	if g, ok := m.Platform.(RemovalGuard); ok && prev != nil && (removesOperator(prev, c) || removesCore(prev, c)) {
 		kc, err := m.reach(c.Name)
 		if err != nil {
-			return nil, fmt.Errorf("checking that no object uses the operators being removed: %w", err)
+			return nil, fmt.Errorf("checking that nothing uses the operators or core services being removed: %w", err)
 		}
-		if err := g.CheckOperators(ctx, prev, c, kc); err != nil {
+		if err := g.CheckRemovals(ctx, prev, c, kc); err != nil {
 			return nil, err
 		}
 	}
@@ -194,38 +236,45 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 	c.Status.State = m.Store.Location(c.Name)
 	c.Status.Registry = registryHost(c)
 	setReady(c, metav1.ConditionFalse, "Provisioning", "terraform apply is running", m.now())
-	if err := m.Store.Put(ctx, c); err != nil {
+	rec := c
+	if prev != nil {
+		rec = prev.DeepCopy()
+		rec.Status = *c.Status.DeepCopy()
+	}
+	if err := m.put(ctx, rec); err != nil {
 		return nil, err
 	}
+	c.ResourceVersion = rec.ResourceVersion
 
 	if m.ResizeNodeGroups != nil && prev != nil {
 		if err := m.ResizeNodeGroups(ctx, c, m.log()); err != nil {
-			return nil, err
+			return rec, m.fail(ctx, rec, "ResizeFailed", err)
 		}
 	}
 	out, err := m.runner(c.Name).Apply(ctx, Vars(c))
 	if err != nil {
-		c.Status.Phase = "Degraded"
-		setReady(c, metav1.ConditionFalse, "ApplyFailed", err.Error(), m.now())
-		_ = m.Store.Put(ctx, c)
-		return c, err
+		return rec, m.fail(ctx, rec, "ApplyFailed", err)
 	}
 
 	eksName := out["cluster_name"]
 	if eksName == "" {
 		eksName = AWSName(c.Name)
 	}
-	if _, err := m.writeKubeconfig(c, eksName, out["cluster_endpoint"], out["cluster_ca"]); err != nil {
-		return c, err
-	}
 	c.Status.APIServer = out["cluster_endpoint"]
 	c.Status.CertificateAuthority = out["cluster_ca"]
+	setReady(c, metav1.ConditionFalse, "Applied", "terraform apply finished; the platform is next", m.now())
+	if err := m.put(ctx, c); err != nil {
+		return c, m.fail(ctx, c, "RecordFailed", err)
+	}
+	if _, err := m.writeKubeconfig(c, eksName, c.Status.APIServer, c.Status.CertificateAuthority); err != nil {
+		return c, m.fail(ctx, c, "KubeconfigFailed", fmt.Errorf("writing the kubeconfig: %w", err))
+	}
 	if err := m.kubeconfigs().SetPublicClosed(c.Name, keepClosed); err != nil {
-		return c, err
+		return c, m.fail(ctx, c, "KubeconfigFailed", err)
 	}
 	kubeconfig, err := m.reach(c.Name)
 	if err != nil {
-		return c, err
+		return c, m.fail(ctx, c, "Unreachable", err)
 	}
 	if err := m.bootstrap(ctx, c, kubeconfig); err != nil {
 		return c, err
@@ -249,6 +298,9 @@ func (m *Manager) ClosePublicAPI(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	if err := m.checkVersion(c); err != nil {
+		return err
+	}
 	if c.Annotations[AnnotationPublicAPI] == "closed" {
 		return nil
 	}
@@ -261,7 +313,7 @@ func (m *Manager) ClosePublicAPI(ctx context.Context, name string) error {
 	if _, err := m.runner(name).Apply(ctx, Vars(c)); err != nil {
 		return fmt.Errorf("closing the public API endpoint: %w", err)
 	}
-	if err := m.Store.Put(ctx, c); err != nil {
+	if err := m.put(ctx, c); err != nil {
 		return err
 	}
 	if err := m.kubeconfigs().SetPublicClosed(name, true); err != nil {
@@ -277,6 +329,9 @@ func (m *Manager) Bootstrap(ctx context.Context, name string) (*v1alpha1.Cluster
 	if err != nil {
 		return nil, err
 	}
+	if err := m.checkVersion(c); err != nil {
+		return nil, err
+	}
 	kubeconfig, err := m.reach(name)
 	if err != nil {
 		return nil, err
@@ -288,25 +343,24 @@ func (m *Manager) bootstrap(ctx context.Context, c *v1alpha1.Cluster, kubeconfig
 	if m.Platform != nil {
 		c.Status.Phase = "Bootstrapping"
 		setReady(c, metav1.ConditionFalse, "Bootstrapping", "installing the platform", m.now())
-		if err := m.Store.Put(ctx, c); err != nil {
+		if err := m.put(ctx, c); err != nil {
 			return err
 		}
 		if err := m.Platform.Install(ctx, c, kubeconfig); err != nil {
-			c.Status.Phase = "Degraded"
-			setReady(c, metav1.ConditionFalse, "BootstrapFailed", err.Error(), m.now())
-			_ = m.Store.Put(ctx, c)
-			return fmt.Errorf("platform: %w", err)
+			return fmt.Errorf("platform: %w", m.fail(ctx, c, "BootstrapFailed", err))
 		}
 	}
 	c.Status.Phase = "Ready"
 	setReady(c, metav1.ConditionTrue, "Ready", "kubeconfig: "+kubeconfig, m.now())
-	return m.Store.Put(ctx, c)
+	return m.put(ctx, c)
 }
 
 // ErrHasSandboxes refuses to destroy a cluster that still hosts sandboxes.
-var ErrHasSandboxes = errors.New("cluster still hosts sandboxes; pass --force to reap them first")
+var ErrHasSandboxes = errors.New("cluster still hosts sandboxes; delete them with `k8scmdr down`, or pass --force to destroy them with the cluster")
 
-// Down destroys the cluster and removes its records and kubeconfig.
+// Down destroys the cluster and removes its records and kubeconfig. Unless
+// force, it refuses while the cluster hosts sandboxes, and when it cannot
+// reach the cluster to check for them and empty it first.
 func (m *Manager) Down(ctx context.Context, name string, force bool) error {
 	c, err := m.Store.Get(ctx, name)
 	if err != nil {
@@ -315,60 +369,108 @@ func (m *Manager) Down(ctx context.Context, name string, force bool) error {
 		}
 		return err
 	}
-	if c.Status.Sandboxes > 0 && !force {
-		return ErrHasSandboxes
+	if err := m.checkVersion(c); err != nil {
+		return err
+	}
+	// Without an API address the apply never got as far as a cluster, so
+	// there is nothing in it to check or empty.
+	var kc string
+	var reachErr error
+	hasCluster := c.Status.APIServer != ""
+	if hasCluster {
+		kc, reachErr = m.reachRecorded(c)
+	}
+	if hasCluster && !force {
+		if reachErr != nil {
+			return fmt.Errorf("checking for sandboxes and emptying the cluster before destroy: %w (pass --force to destroy anyway, sandboxes included; volumes, load balancers and DNS records it made may be left in AWS)", reachErr)
+		}
+		if err := m.refuseIfSandboxes(ctx, kc); err != nil {
+			return err
+		}
 	}
 
 	c.Status.Phase = "Destroying"
 	setReady(c, metav1.ConditionFalse, "Destroying", "terraform destroy is running", m.now())
-	if err := m.Store.Put(ctx, c); err != nil {
+	if err := m.put(ctx, c); err != nil {
 		return err
 	}
-	// Without a kubeconfig the apply never got as far as a cluster, so there
-	// is nothing in it to empty. A closed public endpoint with the tunnel
-	// down is different: the cluster is there, just out of reach.
-	kc, reachErr := m.reach(name)
-	if reachErr != nil && m.kubeconfigs().PublicClosed(name) && !force {
-		c.Status.Phase = "Degraded"
-		_ = m.Store.Put(ctx, c)
-		return fmt.Errorf("emptying the cluster before destroy: %w", reachErr)
-	}
-	if m.Platform != nil && reachErr == nil {
+	switch {
+	case m.Platform != nil && hasCluster && reachErr == nil:
 		if err := m.Platform.Teardown(ctx, c, kc); err != nil {
 			if !force {
-				c.Status.Phase = "Degraded"
-				setReady(c, metav1.ConditionFalse, "TeardownFailed", err.Error(), m.now())
-				_ = m.Store.Put(ctx, c)
-				return fmt.Errorf("emptying the cluster before destroy: %w (pass --force to destroy anyway; volumes or load balancers it made may be left in AWS)", err)
+				return m.fail(ctx, c, "TeardownFailed", fmt.Errorf("emptying the cluster before destroy: %w (pass --force to destroy anyway; volumes, load balancers or DNS records it made may be left in AWS)", err))
 			}
 			fmt.Fprintf(m.log(), "warning: emptying the cluster failed, destroying anyway: %v\n", err)
+		}
+	case hasCluster && len(c.Status.PublicRecords) > 0:
+		// Out of reach, so not emptied; its public DNS names still go, so
+		// none points at an address AWS may hand to someone else.
+		err := errors.New("no DNS client to remove them")
+		if r, ok := m.Platform.(PublicRecordRemover); ok {
+			err = r.RemovePublicRecords(ctx, c)
+		}
+		if err != nil {
+			err = fmt.Errorf("removing the public DNS records %s: %w", strings.Join(c.Status.PublicRecords, ", "), err)
+			if !force {
+				return m.fail(ctx, c, "TeardownFailed", err)
+			}
+			fmt.Fprintf(m.log(), "warning: %v; destroying anyway\n", err)
 		}
 	}
 	if m.LoadBalancersGone != nil {
 		fmt.Fprintln(m.log(), "teardown: waiting for the cluster's load balancers to leave AWS")
 		if err := m.LoadBalancersGone(ctx, c); err != nil {
 			if !force {
-				c.Status.Phase = "Degraded"
-				setReady(c, metav1.ConditionFalse, "TeardownFailed", err.Error(), m.now())
-				_ = m.Store.Put(ctx, c)
-				return fmt.Errorf("%w (pass --force to destroy anyway)", err)
+				return m.fail(ctx, c, "TeardownFailed", fmt.Errorf("%w (pass --force to destroy anyway)", err))
 			}
 			fmt.Fprintf(m.log(), "warning: %v; destroying anyway\n", err)
 		}
 	}
 	if err := m.runner(name).Destroy(ctx, Vars(c)); err != nil {
-		c.Status.Phase = "Degraded"
-		setReady(c, metav1.ConditionFalse, "DestroyFailed", err.Error(), m.now())
-		_ = m.Store.Put(ctx, c)
-		return err
+		return m.fail(ctx, c, "DestroyFailed", err)
 	}
-	if err := m.Store.Delete(ctx, name); err != nil {
+	if err := m.Store.Delete(ctx, c); err != nil {
 		return err
 	}
 	if err := os.Remove(m.KubeconfigPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return m.kubeconfigs().SetPublicClosed(name, false)
+}
+
+// refuseIfSandboxes returns ErrHasSandboxes, naming them, while the cluster
+// behind kubeconfig hosts any. Not being able to count them is a refusal
+// too.
+func (m *Manager) refuseIfSandboxes(ctx context.Context, kubeconfig string) error {
+	if m.ListSandboxes == nil {
+		return errors.New("this k8scmdr cannot count the cluster's sandboxes; pass --force to destroy it with whatever sandboxes it has")
+	}
+	names, err := m.ListSandboxes(ctx, kubeconfig)
+	if err != nil {
+		return fmt.Errorf("counting the cluster's sandboxes: %w (pass --force to destroy it with whatever sandboxes it has)", err)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	shown := names
+	if len(shown) > 5 {
+		shown = append(slices.Clone(shown[:5]), "…")
+	}
+	return fmt.Errorf("%w: %d remain (%s)", ErrHasSandboxes, len(names), strings.Join(shown, ", "))
+}
+
+// fail records err on c as Degraded with reason, and returns err. The write
+// outlives a cancelled ctx (Ctrl-C), so the record says why the run stopped;
+// if it fails, it is logged, as err is the one to return.
+func (m *Manager) fail(ctx context.Context, c *v1alpha1.Cluster, reason string, err error) error {
+	c.Status.Phase = "Degraded"
+	setReady(c, metav1.ConditionFalse, reason, err.Error(), m.now())
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if perr := m.put(wctx, c); perr != nil {
+		fmt.Fprintf(m.log(), "warning: could not record the failure in %s: %v\n", m.Store.Location(c.Name), perr)
+	}
+	return err
 }
 
 func (m *Manager) runner(name string) infra.Runner {
@@ -444,6 +546,24 @@ func nonNil(s []string) []string {
 	return s
 }
 
+// removesCore is whether next drops a core provider prev runs.
+func removesCore(prev, next *v1alpha1.Cluster) bool {
+	providers := func(c *v1alpha1.Cluster) []string {
+		var out []string
+		for key, cc := range c.Spec.Core {
+			out = append(out, cmp.Or(cc.Provider, key))
+		}
+		return out
+	}
+	have := providers(next)
+	for _, p := range providers(prev) {
+		if !slices.Contains(have, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // removesOperator is whether next turns off an operator prev has on.
 func removesOperator(prev, next *v1alpha1.Cluster) bool {
 	on := func(c *v1alpha1.Cluster) (cnpg, eso bool) {
@@ -485,29 +605,51 @@ func checkImmutable(prev, next *v1alpha1.Cluster) error {
 
 func mergeAnnotations(prev, next map[string]string) map[string]string {
 	out := map[string]string{}
-	for k, v := range prev {
-		out[k] = v
-	}
-	for k, v := range next {
-		if k == AnnotationAPIAllowlist {
-			continue // the allowlist only grows; Up adds to it
-		}
-		out[k] = v
-	}
+	maps.Copy(out, prev)
+	maps.Copy(out, next)
 	return out
 }
 
-func addCIDR(list, cidr string) string {
+// maxAPIAllowlist is EKS's limit on public endpoint CIDRs.
+const maxAPIAllowlist = 40
+
+// apiAllowlist is the public endpoint's allowlist: the CIDRs the Cluster file
+// declares in its api-allowlist annotation, and the caller's address. It
+// replaces the recorded one, so addresses that ran `cluster up` before are
+// not let in for ever.
+func apiAllowlist(declared, callerIP string) (string, error) {
 	var items []string
-	for _, s := range strings.Split(list, ",") {
-		if s = strings.TrimSpace(s); s != "" {
+	for _, s := range strings.Split(declared+","+callerIP+"/32", ",") {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(s)
+		if err != nil || !p.Addr().Is4() || p != p.Masked() {
+			return "", fmt.Errorf("annotation %s: %q is not an IPv4 CIDR such as 203.0.113.0/24", AnnotationAPIAllowlist, s)
+		}
+		if !slices.Contains(items, s) {
 			items = append(items, s)
 		}
 	}
-	if !slices.Contains(items, cidr) {
-		items = append(items, cidr)
+	if len(items) > maxAPIAllowlist {
+		return "", fmt.Errorf("annotation %s: EKS allows %d CIDRs on the public endpoint, your address included, and this makes %d; list fewer", AnnotationAPIAllowlist, maxAPIAllowlist, len(items))
 	}
-	return strings.Join(items, ",")
+	return strings.Join(items, ","), nil
+}
+
+// checkPodIdentities refuses pod identities that would give a pod the state
+// bucket, which holds every cluster's record and Terraform state.
+func (m *Manager) checkPodIdentities(c *v1alpha1.Cluster) error {
+	if m.StateBucket == "" {
+		return nil
+	}
+	for _, p := range c.Spec.EKS.PodIdentities {
+		if slices.Contains(p.S3.Read, m.StateBucket) || slices.Contains(p.S3.ReadWrite, m.StateBucket) {
+			return fmt.Errorf("spec.eks.podIdentities[%s]: %s is k8scmdr's state bucket, which holds every cluster's record and Terraform state, and cannot be given to a pod", p.Name, m.StateBucket)
+		}
+	}
+	return nil
 }
 
 func setReady(c *v1alpha1.Cluster, status metav1.ConditionStatus, reason, msg string, now time.Time) {
@@ -568,15 +710,40 @@ func (m *Manager) Kubeconfig(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cluster %s: %w", name, err)
 	}
+	return m.kubeconfigFor(c)
+}
+
+// kubeconfigFor writes c's kubeconfig from its record if this machine has
+// none, and returns its path.
+func (m *Manager) kubeconfigFor(c *v1alpha1.Cluster) (string, error) {
+	path := m.KubeconfigPath(c.Name)
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
 	if c.Status.APIServer == "" || c.Status.CertificateAuthority == "" {
-		return "", fmt.Errorf("cluster %s's record has no API address or CA yet; run `k8scmdr cluster up` for it once more", name)
+		return "", fmt.Errorf("cluster %s's record has no API address or CA yet; run `k8scmdr cluster up` for it once more", c.Name)
 	}
 	// So that, with the tunnel down, k8scmdr says so rather than time out
 	// on the closed public endpoint.
 	if c.Annotations[AnnotationPublicAPI] == "closed" {
-		if err := m.kubeconfigs().SetPublicClosed(name, true); err != nil {
+		if err := m.kubeconfigs().SetPublicClosed(c.Name, true); err != nil {
 			return "", err
 		}
 	}
-	return m.writeKubeconfig(c, AWSName(name), c.Status.APIServer, c.Status.CertificateAuthority)
+	return m.writeKubeconfig(c, AWSName(c.Name), c.Status.APIServer, c.Status.CertificateAuthority)
+}
+
+// reachRecorded is the kubeconfig that reaches c from here, written from
+// its record if this machine has none. A record that says the public
+// endpoint is closed counts as much as this machine's marker.
+func (m *Manager) reachRecorded(c *v1alpha1.Cluster) (string, error) {
+	if _, err := m.kubeconfigFor(c); err != nil {
+		return "", err
+	}
+	if c.Annotations[AnnotationPublicAPI] == "closed" {
+		if err := m.kubeconfigs().SetPublicClosed(c.Name, true); err != nil {
+			return "", err
+		}
+	}
+	return m.reach(c.Name)
 }

@@ -27,6 +27,28 @@ acme:
   staging: true               # optional: untrusted certificates, no rate limits
 ```
 
+### The record
+
+Each record is written only if nobody else has written it since this run
+read it (S3 conditional writes), so two runs on one cluster cannot overwrite
+each other: the second stops and says another run may be working on it.
+
+The record holds the spec Terraform last applied. A `cluster up` that fails
+leaves it as it was, marked `Degraded` with the cause, so `cluster
+bootstrap`, `cluster down` and the checks before removing an operator or a
+core service act on what the cluster is, not on what the failed run asked
+for. Every failure after Terraform has run, the platform install included,
+leaves `Degraded` with its cause.
+
+Each write records the k8scmdr version that made it. A k8scmdr older than
+that refuses to change the cluster (`cluster up`, `bootstrap`, `down`,
+closing the endpoint, installing a gateway, deploying a sandbox) and says
+which version to upgrade to, rather than drop what the newer one added and
+put its own older module and charts back. A build with no version (not a
+release, and not built with `make build` in a git checkout) refuses too.
+A record with a field this k8scmdr does not know cannot be read at all, for
+the same reason; `cluster ls` lists the others and names it.
+
 ## Creating and destroying
 
 ```sh
@@ -59,12 +81,29 @@ The kubeconfig holds no credential: it gets tokens from `aws eks get-token`.
 ### The API endpoint
 
 The API's public endpoint is open only while it has to be, and only to the
-address of whoever ran `cluster up`. Once a machine has joined the cluster's
-VPN, the API is reached through the tunnel and the public endpoint closes
-(see [sharing.md](sharing.md)). While the API answers through your tunnel,
-`cluster up` leaves the endpoint closed. If it does not, `cluster up` opens it
-again to your address, which is how you get back in when the VPN is broken,
-and closes it at the end once the tunnel works.
+address of whoever ran `cluster up` last: each run replaces the list, so an
+address that ran it before is no longer let in, and `cluster up` prints who
+is. Once a machine has joined the cluster's VPN, the API is reached through
+the tunnel and the public endpoint closes (see [sharing.md](sharing.md)).
+While the API answers through your tunnel, `cluster up` leaves the endpoint
+closed. If it does not, `cluster up` opens it again to your address, which
+is how you get back in when the VPN is broken, and closes it at the end once
+the tunnel works.
+
+To let other fixed addresses in as well, such as CI's, list them in the
+Cluster file. EKS allows 40, yours included:
+
+```yaml
+metadata:
+  name: dev
+  annotations:
+    k8scmdr.dev/api-allowlist: "192.0.2.0/24,198.51.100.7/32"
+```
+
+Removing `spec.vpn` while the endpoint stays closed would leave no way to
+reach the API, so `cluster up` refuses it. Deactivate your tunnel and run
+`cluster up` with `spec.vpn` still set to reopen the endpoint, then remove
+it.
 
 ### Upgrading Kubernetes
 
@@ -128,10 +167,32 @@ Changing `diskSize` replaces the group's nodes one at a time.
    can delete the VPC.
 7. `terraform destroy`.
 
-`cluster down` refuses while sandboxes remain. If the public endpoint is
-closed, it also needs the tunnel up: it refuses to start without it, rather
-than skip the teardown and leave volumes and load balancers behind. `--force`
-overrides both.
+`cluster down` counts the sandboxes in the cluster first and refuses while
+any remain, naming them. It writes the kubeconfig from the record on a
+machine that has none. It refuses, too, when it cannot reach the cluster to
+count them and empty it, such as when the record says the public endpoint is
+closed and this machine's tunnel is down, rather than skip the teardown and
+leave volumes and load balancers behind. `--force` overrides both; the
+public DNS records k8scmdr made for `spec.gateway.public` are removed even
+then. A cluster whose first apply failed before EKS made it has nothing to
+empty, and goes without either check.
+
+### Interrupted runs
+
+Ctrl-C (or SIGTERM) during `cluster up` or `down` interrupts Terraform
+gracefully: it finishes the operations in flight, saves its state and
+releases its lock, which can take as long as the slowest operation (over ten
+minutes for an EKS cluster). The record is then marked `Degraded` with the
+cause. A second Ctrl-C stops k8scmdr at once, Terraform with it, and can
+leave the lock behind. To recover, run the same command again. If Terraform
+says the state is locked and no other run is working on the cluster, remove
+the lock with the ID it prints, from the cluster's working directory, then
+run the command again:
+
+```sh
+cd ~/.cache/k8scmdr/clusters/dev/tf   # ~/Library/Caches/k8scmdr/... on macOS
+terraform force-unlock LOCK_ID
+```
 
 ## The platform
 
@@ -265,7 +326,8 @@ spec:
 
 - S3 is the only access a role can have, and only on the buckets it names.
 - Anyone who can create that service account in that namespace gets the role.
-  The platform's own namespaces are refused, and so are k8scmdr's state buckets.
+  The platform's own namespaces are refused, and so are k8scmdr's state
+  buckets: any named `k8scmdr-state-*`, and the one in your k8scmdr config.
 - A service account can have only one pod identity.
 - The AWS SDKs find the credentials on their own: the pod gets
   `AWS_CONTAINER_CREDENTIALS_FULL_URI`. Restart pods that were already

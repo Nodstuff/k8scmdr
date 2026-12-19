@@ -806,9 +806,6 @@ spec:
                 type: array
               registry:
                 type: string
-              sandboxes:
-                format: int32
-                type: integer
               state:
                 description: State is where the Terraform state and this record live.
                 type: string

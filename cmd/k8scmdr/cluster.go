@@ -33,6 +33,7 @@ import (
 	"github.com/Nodstuff/k8scmdr/internal/kube"
 	"github.com/Nodstuff/k8scmdr/internal/platform"
 	reaperimage "github.com/Nodstuff/k8scmdr/internal/reaper/image"
+	"github.com/Nodstuff/k8scmdr/internal/sandbox"
 	"github.com/Nodstuff/k8scmdr/internal/spec"
 	"github.com/Nodstuff/k8scmdr/internal/state"
 )
@@ -85,7 +86,11 @@ func newClusterUp() *cobra.Command {
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "\n✓ cluster %s is %s after %s\n", got.Name, got.Status.Phase, time.Since(start).Round(time.Second))
 			fmt.Fprintf(out, "  API server: %s\n", got.Status.APIServer)
-			fmt.Fprintf(out, "  export KUBECONFIG=%s\n", m.KubeconfigPath(got.Name))
+			kc, err := kubeconfigPath(got.Name)
+			if err != nil {
+				return fmt.Errorf("cluster %s is up, but: %w", got.Name, err)
+			}
+			fmt.Fprintf(out, "  export KUBECONFIG=%s\n", shellQuote(kc))
 			return nil
 		},
 	}
@@ -130,8 +135,12 @@ func newClusterDown() *cobra.Command {
 		Long: "Deletes what runs in the cluster in an order that leaves no volumes or load\n" +
 			"balancers behind, runs `terraform destroy`, then removes the cluster's\n" +
 			"records from the state bucket. It asks first.\n\n" +
-			"It refuses while sandboxes remain, and, when the API's public endpoint is\n" +
-			"closed, while this machine's VPN tunnel is down. --force overrides both.",
+			"It refuses while sandboxes remain, and when it cannot reach the cluster to\n" +
+			"count them and empty it, such as when the API's public endpoint is closed\n" +
+			"and this machine's VPN tunnel is down. --force overrides both; public DNS\n" +
+			"records k8scmdr made are removed even then.\n\n" +
+			"Ctrl-C stops Terraform gracefully; see docs/clusters.md for recovering\n" +
+			"from an interrupted run.",
 		Example: "  k8scmdr cluster down dev\n" +
 			"  k8scmdr cluster down dev --force -y   # sandboxes and all, no prompt",
 		Args: cobra.ExactArgs(1),
@@ -177,7 +186,9 @@ func newClusterLs() *cobra.Command {
 				return err
 			}
 			list, err := m.List(cmd.Context())
-			if err != nil {
+			if unreadable(err) {
+				fmt.Fprintln(cmd.ErrOrStderr(), "warning:", err)
+			} else if err != nil {
 				return err
 			}
 			if len(list) == 0 {
@@ -452,6 +463,8 @@ func newManager(ctx context.Context, log io.Writer) (*cluster.Manager, error) {
 		ResizeNodeGroups:  cluster.NodeGroupsFromEKS(awsCfg),
 		LoadBalancersGone: cluster.LoadBalancersFromAWS(awsCfg),
 		Platform:          platformFor(cfg, cacheDir, log, route53.NewFromConfig(awsCfg)),
+		ListSandboxes:     listSandboxes,
+		Version:           buildVersion(),
 		PublicIP:          cluster.PublicIPFromAWS,
 		StateBucket:       cfg.State.Bucket,
 		StateRegion:       cfg.State.Region,
@@ -460,6 +473,27 @@ func newManager(ctx context.Context, log io.Writer) (*cluster.Manager, error) {
 		WireGuardDir:      filepath.Join(cfgDir, "wireguard"),
 		Log:               log,
 	}, nil
+}
+
+// unreadable is whether err only says some cluster records could not be
+// read, so the readable ones that came with it can still be shown.
+func unreadable(err error) bool {
+	var u *state.UnreadableError
+	return errors.As(err, &u)
+}
+
+// listSandboxes names the sandboxes on the cluster behind kubeconfig.
+func listSandboxes(ctx context.Context, kubeconfig string) ([]string, error) {
+	rc, err := kube.RESTConfig(kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	rc.Timeout = 30 * time.Second
+	k, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		return nil, err
+	}
+	return sandbox.Names(ctx, k)
 }
 
 func platformFor(cfg *config.Config, cacheDir string, log io.Writer, dns *route53.Client) withReaper {

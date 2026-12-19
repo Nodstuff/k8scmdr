@@ -372,8 +372,6 @@ type ClusterStatus struct {
 	// State is where the Terraform state and this record live.
 	// +optional
 	State string `json:"state,omitempty"`
-	// +optional
-	Sandboxes int32 `json:"sandboxes,omitempty"`
 	// EstimatedCostPerHour in USD, as a decimal string.
 	// +optional
 	EstimatedCostPerHour string `json:"estimatedCostPerHour,omitempty"`

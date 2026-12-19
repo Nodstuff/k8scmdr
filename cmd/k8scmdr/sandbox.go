@@ -401,7 +401,9 @@ func readyClusters(ctx context.Context, log io.Writer) ([]string, error) {
 		return nil, err
 	}
 	cs, err := m.List(ctx)
-	if err != nil {
+	if unreadable(err) {
+		fmt.Fprintln(log, "warning:", err)
+	} else if err != nil {
 		return nil, err
 	}
 	var names []string

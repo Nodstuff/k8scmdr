@@ -32,9 +32,32 @@ type guardPlatform struct {
 	err     error
 }
 
-func (g *guardPlatform) CheckOperators(_ context.Context, _, _ *v1alpha1.Cluster, kc string) error {
+func (g *guardPlatform) CheckRemovals(_ context.Context, _, _ *v1alpha1.Cluster, kc string) error {
 	g.checked = append(g.checked, filepath.Base(kc))
 	return g.err
+}
+
+func TestRemovesCore(t *testing.T) {
+	c := func(core map[string]v1alpha1.ClusterCore) *v1alpha1.Cluster {
+		x := eksCluster()
+		x.Spec.Core = core
+		return x
+	}
+	pg, auth := map[string]v1alpha1.ClusterCore{"postgres": {}}, map[string]v1alpha1.ClusterCore{"auth": {Provider: "dex"}, "postgres": {}}
+	for _, tc := range []struct {
+		prev, next map[string]v1alpha1.ClusterCore
+		want       bool
+	}{
+		{nil, pg, false},
+		{pg, auth, false},
+		{auth, pg, true},
+		{auth, map[string]v1alpha1.ClusterCore{"dex": {}, "db": {Provider: "postgres"}}, false},
+		{pg, nil, true},
+	} {
+		if got := removesCore(c(tc.prev), c(tc.next)); got != tc.want {
+			t.Errorf("%v → %v: removesCore = %v, want %v", tc.prev, tc.next, got, tc.want)
+		}
+	}
 }
 
 // Turning an operator off is checked against the cluster before Terraform

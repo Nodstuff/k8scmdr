@@ -3,9 +3,11 @@ package cluster
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +53,8 @@ func newManager(t *testing.T, ip string) (*Manager, *fakeRunner, *state.Memory) 
 		StateRegion:   "us-west-2",
 		KubeconfigDir: t.TempDir(),
 		Now:           func() time.Time { return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC) },
+		ListSandboxes: func(context.Context, string) ([]string, error) { return nil, nil },
+		Version:       "0.2.0",
 	}
 	return m, run, store
 }
@@ -111,24 +115,55 @@ func TestUpRecordsAndApplies(t *testing.T) {
 	}
 }
 
-func TestUpAgainGrowsAllowlistAndKeepsCreation(t *testing.T) {
+// The allowlist is replaced on each up, so it stays within EKS's limit and
+// stops admitting addresses that ran `cluster up` before.
+func TestUpAgainReplacesAllowlistAndKeepsCreation(t *testing.T) {
 	ctx := context.Background()
-	m, run, _ := newManager(t, "203.0.113.7")
+	m, run, store := newManager(t, "203.0.113.7")
 	first, err := m.Up(ctx, eksCluster())
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.PublicIP = func(context.Context) (string, error) { return "198.51.100.9", nil }
 	m.Now = func() time.Time { return time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC) }
-	second, err := m.Up(ctx, eksCluster())
+	declared := eksCluster()
+	declared.Annotations = map[string]string{AnnotationAPIAllowlist: "192.0.2.0/24, 198.51.100.9/32"}
+	second, err := m.Up(ctx, declared)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if allow := run.applied[1]["endpoint_public_access_cidrs"].([]string); len(allow) != 2 {
-		t.Errorf("allowlist should keep the first address and add the second, got %v", allow)
+	if allow := run.applied[1]["endpoint_public_access_cidrs"].([]string); !slices.Equal(allow, []string{"192.0.2.0/24", "198.51.100.9/32"}) {
+		t.Errorf("allowlist = %v, want the declared CIDRs and the caller, and not the first caller", allow)
 	}
 	if !second.CreationTimestamp.Equal(&first.CreationTimestamp) {
 		t.Errorf("creation time changed on re-apply")
+	}
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := store.Get(ctx, "dev"); rec.Annotations[AnnotationAPIAllowlist] != "198.51.100.9/32" {
+		t.Errorf("recorded allowlist = %q, want only the caller once the file declares none", rec.Annotations[AnnotationAPIAllowlist])
+	}
+}
+
+func TestAPIAllowlist(t *testing.T) {
+	many := make([]string, maxAPIAllowlist)
+	for i := range many {
+		many[i] = fmt.Sprintf("10.0.%d.0/24", i)
+	}
+	for _, tc := range []struct{ declared, want, wantErr string }{
+		{"", "203.0.113.7/32", ""},
+		{"203.0.113.7/32", "203.0.113.7/32", ""},
+		{"10.0.0.0/8,", "10.0.0.0/8,203.0.113.7/32", ""},
+		{"10.0.0.1/8", "", "not an IPv4 CIDR"},
+		{"2001:db8::/32", "", "not an IPv4 CIDR"},
+		{strings.Join(many, ","), "", "EKS allows 40"},
+		{strings.Join(many[:39], ","), strings.Join(many[:39], ",") + ",203.0.113.7/32", ""},
+	} {
+		got, err := apiAllowlist(tc.declared, "203.0.113.7")
+		if got != tc.want || (tc.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("apiAllowlist(%.30q) = %q, %v; want %q, %q", tc.declared, got, err, tc.want, tc.wantErr)
+		}
 	}
 }
 
@@ -155,6 +190,129 @@ func TestUpFailureLeavesDegradedRecord(t *testing.T) {
 	rec, err := store.Get(ctx, "dev")
 	if err != nil || rec.Status.Phase != "Degraded" {
 		t.Fatalf("a failed apply must leave a Degraded record for `cluster down`: %+v, %v", rec, err)
+	}
+}
+
+// A failed apply leaves the spec Terraform last applied in the record, so
+// bootstrap, down and the removal guards act on what the cluster is.
+func TestUpFailureKeepsTheAppliedSpec(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	next := eksCluster()
+	next.Spec.EKS.NodeGroups[0].Max = 9
+	run.applyErr = errors.New("boom")
+	if _, err := m.Up(ctx, next); err == nil {
+		t.Fatal("want an error")
+	}
+	rec, _ := store.Get(ctx, "dev")
+	if rec.Spec.EKS.NodeGroups[0].Max != 3 || rec.Status.Phase != "Degraded" || rec.Status.Conditions[0].Reason != "ApplyFailed" {
+		t.Fatalf("record: max %d, %s %+v; want the applied max 3, Degraded by ApplyFailed", rec.Spec.EKS.NodeGroups[0].Max, rec.Status.Phase, rec.Status.Conditions)
+	}
+	run.applyErr = nil
+	if _, err := m.Up(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := store.Get(ctx, "dev"); rec.Spec.EKS.NodeGroups[0].Max != 9 {
+		t.Fatalf("max = %d after a good apply, want 9", rec.Spec.EKS.NodeGroups[0].Max)
+	}
+}
+
+// Every failure after Terraform has applied leaves Degraded with its
+// cause, and keeps the API address so another machine can still reach it.
+func TestUpFailureAfterApplyIsDegraded(t *testing.T) {
+	ctx := context.Background()
+	m, _, store := newManager(t, "203.0.113.7")
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.KubeconfigDir = file
+	if _, err := m.Up(ctx, eksCluster()); err == nil {
+		t.Fatal("want an error")
+	}
+	rec, _ := store.Get(ctx, "dev")
+	if rec.Status.Phase != "Degraded" || rec.Status.Conditions[0].Reason != "KubeconfigFailed" || rec.Status.APIServer == "" {
+		t.Fatalf("record: %s %+v, API %q", rec.Status.Phase, rec.Status.Conditions, rec.Status.APIServer)
+	}
+}
+
+// A run whose record another run wrote in the meantime stops rather than
+// overwrite it.
+func TestUpStopsWhenTheRecordChanged(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	applies := len(run.applied)
+	m.Preflight = func(ctx context.Context, _ *v1alpha1.Cluster) error {
+		other, _ := store.Get(ctx, "dev")
+		return store.Put(ctx, other)
+	}
+	if _, err := m.Up(ctx, eksCluster()); !errors.Is(err, state.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict", err)
+	}
+	if len(run.applied) != applies {
+		t.Fatal("terraform ran on a record another run had changed")
+	}
+}
+
+func TestUpStampsAndChecksTheVersion(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := store.Get(ctx, "dev"); rec.Annotations[state.AnnotationWrittenBy] != "v0.2.0" {
+		t.Fatalf("written-by = %q", rec.Annotations[state.AnnotationWrittenBy])
+	}
+	applies := len(run.applied)
+	m.Version = "0.1.9"
+	for name, f := range map[string]func() error{
+		"up":        func() error { _, err := m.Up(ctx, eksCluster()); return err },
+		"bootstrap": func() error { _, err := m.Bootstrap(ctx, "dev"); return err },
+		"down":      func() error { return m.Down(ctx, "dev", true) },
+	} {
+		if err := f(); err == nil || !strings.Contains(err.Error(), "upgrade k8scmdr to v0.2.0") {
+			t.Errorf("%s by an older k8scmdr: err = %v", name, err)
+		}
+	}
+	if len(run.applied) != applies || len(run.destroyed) != 0 {
+		t.Fatal("an older k8scmdr changed the cluster")
+	}
+}
+
+func TestCheckVersion(t *testing.T) {
+	for _, tc := range []struct{ wrote, running, wantErr string }{
+		{"", "dev", ""},
+		{"v0.1.9", "0.1.9", ""},
+		{"v0.1.9", "0.2.0", ""},
+		{"v0.1.10-0.20261219120000-abcdef123456", "0.1.10", ""},
+		{"v0.1.10", "v0.1.10-0.20261219120000-abcdef123456+dirty", "upgrade k8scmdr to v0.1.10"},
+		{"v0.2.0", "0.1.9", "upgrade k8scmdr to v0.2.0"},
+		{"v0.2.0", "dev", "has no version"},
+	} {
+		c := eksCluster()
+		c.Annotations = map[string]string{state.AnnotationWrittenBy: tc.wrote}
+		err := CheckVersion(c, tc.running)
+		if (tc.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("record %q, running %q: err = %v, want %q", tc.wrote, tc.running, err, tc.wantErr)
+		}
+	}
+}
+
+func TestUpRefusesTheStateBucketInPodIdentities(t *testing.T) {
+	m, run, _ := newManager(t, "203.0.113.7")
+	c := eksCluster()
+	c.Spec.EKS.PodIdentities = []v1alpha1.PodIdentity{{Name: "data", Namespace: "app", ServiceAccount: "sa", S3: v1alpha1.PodIdentityS3{Read: []string{"assets"}, ReadWrite: []string{"k8scmdr-state"}}}}
+	if _, err := m.Up(context.Background(), c); err == nil || !strings.Contains(err.Error(), "k8scmdr-state is k8scmdr's state bucket") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(run.applied) != 0 {
+		t.Fatal("applied")
 	}
 }
 
@@ -205,18 +363,31 @@ func TestDownFailureKeepsRecord(t *testing.T) {
 
 func TestDownRefusesWithSandboxes(t *testing.T) {
 	ctx := context.Background()
-	m, run, store := newManager(t, "203.0.113.7")
-	if _, err := m.Up(ctx, eksCluster()); err != nil {
-		t.Fatal(err)
-	}
-	rec, _ := store.Get(ctx, "dev")
-	rec.Status.Sandboxes = 2
-	_ = store.Put(ctx, rec)
-	if err := m.Down(ctx, "dev", false); !errors.Is(err, ErrHasSandboxes) {
-		t.Fatalf("want ErrHasSandboxes, got %v", err)
-	}
-	if len(run.destroyed) != 0 {
-		t.Fatal("must not destroy")
+	for _, tc := range []struct {
+		name    string
+		list    func(context.Context, string) ([]string, error)
+		wantErr string
+	}{
+		{"sandboxes remain", func(context.Context, string) ([]string, error) { return []string{"alice-app", "bob-app"}, nil }, "2 remain (alice-app, bob-app)"},
+		{"cannot count them", func(context.Context, string) ([]string, error) { return nil, errors.New("timeout") }, "counting the cluster's sandboxes: timeout"},
+		{"no way to count them", nil, "cannot count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, run, store := newManager(t, "203.0.113.7")
+			if _, err := m.Up(ctx, eksCluster()); err != nil {
+				t.Fatal(err)
+			}
+			m.ListSandboxes = tc.list
+			if err := m.Down(ctx, "dev", false); err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "--force") {
+				t.Fatalf("err = %v, want %q and how to override", err, tc.wantErr)
+			}
+			if rec, _ := store.Get(ctx, "dev"); len(run.destroyed) != 0 || rec.Status.Phase != "Ready" {
+				t.Fatalf("destroys = %d, phase = %s; want nothing touched", len(run.destroyed), rec.Status.Phase)
+			}
+			if err := m.Down(ctx, "dev", true); err != nil || len(run.destroyed) != 1 {
+				t.Fatalf("--force: %v, destroys = %d", err, len(run.destroyed))
+			}
+		})
 	}
 }
 
@@ -391,13 +562,14 @@ func TestDownTeardownFailureStopsDestroyUnlessForced(t *testing.T) {
 	}
 }
 
-func TestDownSkipsTeardownWithoutKubeconfig(t *testing.T) {
+func TestDownSkipsTeardownWhenNoClusterWasMade(t *testing.T) {
 	ctx := context.Background()
 	m, run, store := newManager(t, "203.0.113.7")
 	p := &fakePlatform{}
 	m.Platform = p
+	m.ListSandboxes = nil
 	c := eksCluster()
-	c.Status.Phase = "Degraded" // apply failed before EKS existed
+	c.Status.Phase = "Degraded" // apply failed before EKS existed: no API address
 	if err := store.Put(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -406,6 +578,95 @@ func TestDownSkipsTeardownWithoutKubeconfig(t *testing.T) {
 	}
 	if len(p.calls) != 0 || len(run.destroyed) != 1 {
 		t.Fatalf("calls = %v, destroys = %d", p.calls, len(run.destroyed))
+	}
+}
+
+// A machine that never ran `cluster up` for the cluster writes its
+// kubeconfig from the record, and empties the cluster before destroy.
+func TestDownFromAnotherMachineEmptiesTheCluster(t *testing.T) {
+	ctx := context.Background()
+	m, run, _ := newManager(t, "203.0.113.7")
+	p := &fakePlatform{}
+	m.Platform = p
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	m.KubeconfigDir = t.TempDir()
+	if err := m.Down(ctx, "dev", false); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(p.calls, ",") != "install:dev.yaml,teardown:dev.yaml" || len(run.destroyed) != 1 {
+		t.Fatalf("calls = %v, destroys = %d", p.calls, len(run.destroyed))
+	}
+}
+
+type dnsPlatform struct {
+	fakePlatform
+	removed []string
+}
+
+func (d *dnsPlatform) RemovePublicRecords(_ context.Context, c *v1alpha1.Cluster) error {
+	d.removed = append(d.removed, c.Status.PublicRecords...)
+	return nil
+}
+
+// With the record saying the endpoint is closed and no tunnel here, down
+// refuses; forced, it destroys without the teardown, and still removes the
+// public DNS records.
+func TestDownWithTheEndpointClosedByTheRecord(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	p := &dnsPlatform{}
+	m.Platform = p
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := store.Get(ctx, "dev")
+	rec.Annotations[AnnotationPublicAPI] = "closed"
+	rec.Status.PublicRecords = []string{"shop.dev.sbx.example.com"}
+	if err := store.Put(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	m.KubeconfigDir = t.TempDir() // another machine, with no tunnel
+	if err := m.Down(ctx, "dev", false); err == nil || !strings.Contains(err.Error(), "public API endpoint is closed") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(run.destroyed) != 0 {
+		t.Fatal("destroyed without --force")
+	}
+	if err := m.Down(ctx, "dev", true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(p.calls, ",") != "install:dev.yaml" || !slices.Equal(p.removed, []string{"shop.dev.sbx.example.com"}) || len(run.destroyed) != 1 {
+		t.Fatalf("calls = %v, DNS removed = %v, destroys = %d", p.calls, p.removed, len(run.destroyed))
+	}
+}
+
+// Removing the VPN while the endpoint stays closed would leave no way in.
+func TestUpRefusesRemovingTheVPNWhileTheEndpointIsClosed(t *testing.T) {
+	ctx := context.Background()
+	m, run, _ := newManager(t, "203.0.113.7")
+	m.WireGuardDir = t.TempDir()
+	up := true
+	m.Dial = func(string) bool { return up }
+	if err := os.WriteFile(filepath.Join(m.WireGuardDir, "k8scmdr-dev.conf"), []byte("[Peer]\nAllowedIPs = 10.99.0.1/32, 172.20.0.0/16\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	with := eksCluster()
+	with.Spec.VPN = &v1alpha1.VPNSpec{}
+	if _, err := m.Up(ctx, with); err != nil { // closes the endpoint: the tunnel is up
+		t.Fatal(err)
+	}
+	applies := len(run.applied)
+	if _, err := m.Up(ctx, eksCluster()); err == nil || !strings.Contains(err.Error(), "spec.vpn is removed while the API's public endpoint is closed") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(run.applied) != applies {
+		t.Fatal("applied")
+	}
+	up = false // the tunnel down: up reopens the endpoint, so the VPN can go
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
 	}
 }
 

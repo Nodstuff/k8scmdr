@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+	"github.com/Nodstuff/k8scmdr/internal/cluster"
 	"github.com/Nodstuff/k8scmdr/internal/config"
 	"github.com/Nodstuff/k8scmdr/internal/platform"
 	"github.com/Nodstuff/k8scmdr/internal/project"
@@ -65,6 +66,9 @@ func ensureGateway(ctx context.Context, e *sandbox.Env, proj *project.Entry, cho
 		return err
 	}
 	c := e.Core.Cluster
+	if err := cluster.CheckVersion(c, buildVersion()); err != nil {
+		return err
+	}
 	impl, installed, err := f.EnsureGateway(ctx, c, e.Core.Helm.Kubeconfig, want)
 	if err != nil {
 		return fmt.Errorf("cluster %s: %w", c.Name, err)
@@ -116,6 +120,9 @@ which one the cluster runs. A cluster runs one: it refuses the other.`,
 			}
 			f, err := gatewayInstaller(log)
 			if err != nil {
+				return err
+			}
+			if err := cluster.CheckVersion(ce.Cluster, buildVersion()); err != nil {
 				return err
 			}
 			impl, installed, err := f.EnsureGateway(ctx, ce.Cluster, ce.Helm.Kubeconfig, v1alpha1.GatewayImplementation(args[1]))
