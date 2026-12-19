@@ -92,7 +92,10 @@ it leaves the namespace and says why, and `status` shows the same list.
 - It was not created before the sandbox. Labelling an old namespace does
   not hand it to a sandbox.
 - The sandbox still exists. A namespace labelled for a sandbox that is gone
-  is never deleted. The reaper logs it, once, and `down NAME` reports it.
+  is never deleted, and the reaper logs it, once. `down` of a sandbox that
+  does not exist fails and deletes nothing, not even a core tenant of that
+  name: nothing proves the tenant was the sandbox's. `k8scmdr tenant delete`
+  removes one.
 
 Each delete also checks the namespace's UID, so one replaced since it was
 listed is left alone. A label is not proof of who made a namespace: someone

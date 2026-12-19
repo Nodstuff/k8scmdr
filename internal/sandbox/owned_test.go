@@ -286,17 +286,22 @@ func TestDownWithoutARecordStillDeletesOwnedNamespaces(t *testing.T) {
 	}
 }
 
-func TestDownOfASandboxThatIsGoneLeavesLabelledNamespaces(t *testing.T) {
+func TestDownOfASandboxThatIsGoneTouchesNothing(t *testing.T) {
 	nss := clusterNamespaces()[1:] // no sbx-app
-	f := newFixture(t, "system:serviceaccount:k8scmdr-system:k8scmdr-reaper", Record{}, nss...)
-	if err := Down(context.Background(), f.e, "app"); err != nil {
+	f := newFixture(t, "alice", Record{}, nss...)
+	tenant := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tenant-app", Namespace: core.Namespace}}
+	if _, err := f.k.CoreV1().Secrets(core.Namespace).Create(context.Background(), tenant, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
+	}
+	err := Down(context.Background(), f.e, "app")
+	if err == nil || !strings.Contains(err.Error(), "no sandbox app") {
+		t.Fatalf("err = %v, want one that says there is no such sandbox", err)
 	}
 	if got := f.names(t); len(got) != len(nss) {
 		t.Errorf("deleted %d namespaces for a sandbox that does not exist", len(nss)-len(got))
 	}
-	if !strings.Contains(f.log.String(), "leaving namespace app-one: sandbox app does not exist") {
-		t.Errorf("not reported:\n%s", f.log)
+	if _, err := f.k.CoreV1().Secrets(core.Namespace).Get(context.Background(), "tenant-app", metav1.GetOptions{}); err != nil {
+		t.Errorf("the tenant of that name was deleted: %v", err)
 	}
 }
 

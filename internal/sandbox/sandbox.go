@@ -631,8 +631,9 @@ func Down(ctx context.Context, e *Env, name string) error {
 	cur, err := e.Core.Kube.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
-		e.logf("→ namespace %s is already gone\n", ns)
-		cur = nil
+		// Without its namespace nothing proves a tenant or a labelled
+		// namespace of that name was this sandbox's, so nothing is touched.
+		return fmt.Errorf("no sandbox %s on %s (`k8scmdr ls` lists them); a core tenant of that name is removed with `k8scmdr tenant delete %s -c %s`", name, e.Core.Cluster.Name, name, e.Core.Cluster.Name)
 	case err != nil:
 		return err
 	case cur.Labels[LabelSandbox] != name:
@@ -649,8 +650,6 @@ func Down(ctx context.Context, e *Env, name string) error {
 			return err
 		}
 	}
-	// With no sandbox namespace there is no owner to check, so downOwned
-	// only reports what is labelled for it.
 	if err := downOwned(ctx, e, name, cur); err != nil {
 		return err
 	}
