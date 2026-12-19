@@ -29,7 +29,7 @@ func gatewayInstaller(log io.Writer) (platform.ForClusters, error) {
 	if err != nil {
 		return platform.ForClusters{}, err
 	}
-	return platform.ForClusters{CacheDir: cacheDir, Log: log, ACMEEmail: cfg.ACME.Email, ACMEStaging: cfg.ACME.Staging}, nil
+	return forClusters(cfg, cacheDir, log, nil), nil
 }
 
 // wantGateway is the gateway a sandbox of proj asks for: the Project's, else

@@ -153,18 +153,33 @@ func (g GatewayOptions) validate() error {
 	if g.Implementation == v1alpha1.GatewayPortus && g.APIChannel != "experimental" {
 		return fmt.Errorf("portus needs the experimental Gateway API channel, not %s", g.APIChannel)
 	}
-	if g.ClientCA && g.Implementation != v1alpha1.GatewayPortus {
-		return fmt.Errorf("spec.gateway.clientCertificates needs the Portus gateway, not %s", g.Implementation)
-	}
-	if g.BackendClientCert && g.Implementation != v1alpha1.GatewayPortus {
-		return fmt.Errorf("spec.gateway.backendClientCertificate needs the Portus gateway, not %s", g.Implementation)
-	}
-	if g.Public != nil && g.Implementation != v1alpha1.GatewayPortus {
-		return fmt.Errorf("spec.gateway.public needs the Portus gateway, not %s", g.Implementation)
-	}
 	// "-0" is the lowest pre-release, so 0.7.0-rc.1 qualifies.
 	if g.IDP && semver.Compare(semverOf(g.Version), "v0.7.0-0") < 0 {
 		return fmt.Errorf("portus's idp needs Portus 0.7.0 or later, not %s: set spec.gateway.portus.version", g.Version)
+	}
+	return nil
+}
+
+// portusOnly refuses Portus-only settings unless the spec names Portus, so
+// they never depend on which gateway the first sandbox happens to install.
+// The CRD's CEL rule says the same; this catches records saved before it.
+func portusOnly(g *v1alpha1.GatewaySpec) error {
+	if g == nil || g.Implementation == v1alpha1.GatewayPortus {
+		return nil
+	}
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{
+		{"clientCertificates", g.ClientCertificates != nil},
+		{"backendClientCertificate", g.BackendClientCertificate != nil},
+		{"public", g.Public != nil},
+		{"portus.aiGateway", g.Portus != nil && g.Portus.AIGateway != nil},
+		{"portus.idp", g.Portus != nil && g.Portus.IDP != nil},
+	} {
+		if f.set {
+			return fmt.Errorf("spec.gateway.%s needs spec.gateway.implementation: portus; set it, then run `k8scmdr cluster up`", f.name)
+		}
 	}
 	return nil
 }

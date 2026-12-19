@@ -373,7 +373,7 @@ spec:
                       BackendClientCertificate makes the Gateways present a client
                       certificate to every backend they reach over TLS, so a backend can
                       refuse callers that are not the gateway. Backends that ask for none
-                      ignore it. Portus only. Off when absent.
+                      ignore it. Needs implementation: portus. Off when absent.
                     type: object
                   clientCertificates:
                     description: |-
@@ -487,7 +487,7 @@ spec:
                       get a second Gateway, "public" in k8scmdr-system, behind its own
                       internet-facing load balancer, and public DNS records. Only HTTPRoutes
                       that attach to that Gateway are reachable from outside; everything on
-                      "sandboxes" stays private. Portus only, with TLS. Off when absent.
+                      "sandboxes" stays private. Needs implementation: portus, and TLS. Off when absent.
                     properties:
                       hostnames:
                         description: |-
@@ -528,6 +528,13 @@ spec:
                     - hostnames
                     type: object
                 type: object
+                x-kubernetes-validations:
+                - message: 'clientCertificates, backendClientCertificate, public,
+                    portus.aiGateway and portus.idp need implementation: portus'
+                  rule: (has(self.implementation) && self.implementation == 'portus')
+                    || !(has(self.clientCertificates) || has(self.backendClientCertificate)
+                    || has(self.public) || (has(self.portus) && (has(self.portus.aiGateway)
+                    || has(self.portus.idp))))
               operators:
                 description: |-
                   Operators installs opt-in operators for projects that bring their own

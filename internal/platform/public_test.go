@@ -71,9 +71,6 @@ func TestPublicGatewayInTheChart(t *testing.T) {
 			t.Errorf("%s: rendered a public load balancer", name)
 		}
 	}
-	if err := GatewayFor(c, v1alpha1.GatewayEnvoy).validate(); err == nil {
-		t.Error("public accepted on Envoy")
-	}
 }
 
 type fakeRoute53 struct {
@@ -171,5 +168,26 @@ func TestPublicAddressWaitsThenGivesUp(t *testing.T) {
 	k := fake.NewClientset(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: PublicService, Namespace: Namespace}})
 	if _, err := publicAddress(context.Background(), k, 0); err == nil || !strings.Contains(err.Error(), "no load balancer address") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestPortusOnlySettingsNeedPortusNamed(t *testing.T) {
+	for name, g := range map[string]*v1alpha1.GatewaySpec{
+		"clientCertificates":       {ClientCertificates: &v1alpha1.ClientCertificates{TrustBundles: []string{"ca"}}},
+		"backendClientCertificate": {Implementation: v1alpha1.GatewayEnvoy, BackendClientCertificate: &v1alpha1.BackendClientCertificate{}},
+		"public":                   {Public: &v1alpha1.PublicGateway{}},
+		"portus.aiGateway":         {Portus: &v1alpha1.PortusSpec{AIGateway: &v1alpha1.PortusAIGateway{}}},
+		"portus.idp":               {Implementation: v1alpha1.GatewayEnvoy, Portus: &v1alpha1.PortusSpec{IDP: &v1alpha1.PortusIDP{}}},
+	} {
+		if err := portusOnly(g); err == nil || !strings.Contains(err.Error(), "spec.gateway."+name+" needs") {
+			t.Errorf("%s without implementation: portus: %v", name, err)
+		}
+		g.Implementation = v1alpha1.GatewayPortus
+		if err := portusOnly(g); err != nil {
+			t.Errorf("%s with portus: %v", name, err)
+		}
+	}
+	if err := portusOnly(&v1alpha1.GatewaySpec{Portus: &v1alpha1.PortusSpec{Version: "0.6.1"}}); err != nil {
+		t.Errorf("a version pin is for whichever gateway the cluster gets: %v", err)
 	}
 }

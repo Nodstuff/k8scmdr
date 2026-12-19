@@ -346,6 +346,9 @@ func (f ForClusters) EnsureGateway(ctx context.Context, c *v1alpha1.Cluster, kub
 // gatewayOnly it applies just what the gateway changes: the Gateway API
 // CRDs, the implementation and the k8scmdr-platform chart.
 func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfig string, k kubernetes.Interface, impl v1alpha1.GatewayImplementation, gatewayOnly bool) error {
+	if err := portusOnly(c.Spec.Gateway); err != nil {
+		return err
+	}
 	o := Options{Cluster: c.Name, Zone: c.Spec.DNS.Zone, Admins: admins(c), Operators: OperatorsFor(c)}
 	if impl != "" {
 		o.Gateway = GatewayFor(c, impl)
@@ -471,6 +474,14 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 		return err
 	}
 	fmt.Fprintf(f.log(), "platform: *.%s resolves to the gateway (%s)\n", domain, time.Since(start).Round(time.Second))
+	if gatewayOnly {
+		// This path does not save the cluster's record, which must list
+		// the public records k8scmdr owns.
+		if len(publicNames(c)) > 0 {
+			fmt.Fprintf(f.log(), "platform: spec.gateway.public's DNS records are not published yet: run `k8scmdr cluster bootstrap %s`\n", c.Name)
+		}
+		return nil
+	}
 	return f.syncPublicDNS(ctx, k, c, 5*time.Minute)
 }
 

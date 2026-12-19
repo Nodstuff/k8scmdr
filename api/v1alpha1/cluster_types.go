@@ -372,6 +372,8 @@ const (
 // implementation, and starts with none: the first sandbox deployed installs
 // the one its Project names, else Portus. Every sandbox's HTTPRoutes attach
 // to its Gateway "sandboxes" in k8scmdr-system.
+//
+// +kubebuilder:validation:XValidation:rule="(has(self.implementation) && self.implementation == 'portus') || !(has(self.clientCertificates) || has(self.backendClientCertificate) || has(self.public) || (has(self.portus) && (has(self.portus.aiGateway) || has(self.portus.idp))))",message="clientCertificates, backendClientCertificate, public, portus.aiGateway and portus.idp need implementation: portus"
 type GatewaySpec struct {
 	// Implementation, if set, is installed by `cluster up` before any
 	// sandbox. A cluster already running another one refuses it.
@@ -395,7 +397,7 @@ type GatewaySpec struct {
 	// BackendClientCertificate makes the Gateways present a client
 	// certificate to every backend they reach over TLS, so a backend can
 	// refuse callers that are not the gateway. Backends that ask for none
-	// ignore it. Portus only. Off when absent.
+	// ignore it. Needs implementation: portus. Off when absent.
 	// +optional
 	BackendClientCertificate *BackendClientCertificate `json:"backendClientCertificate,omitempty"`
 
@@ -403,7 +405,7 @@ type GatewaySpec struct {
 	// get a second Gateway, "public" in k8scmdr-system, behind its own
 	// internet-facing load balancer, and public DNS records. Only HTTPRoutes
 	// that attach to that Gateway are reachable from outside; everything on
-	// "sandboxes" stays private. Portus only, with TLS. Off when absent.
+	// "sandboxes" stays private. Needs implementation: portus, and TLS. Off when absent.
 	// +optional
 	Public *PublicGateway `json:"public,omitempty"`
 
@@ -444,7 +446,7 @@ type PublicHostname struct {
 // ClientCertificates is the HTTPS listener's check of client certificates.
 // It applies to every hostname on port 443, and is optional: a client
 // without a valid certificate still connects, so the app behind the route
-// decides what a certificate is needed for. Portus only, with TLS.
+// decides what a certificate is needed for. Needs implementation: portus, and TLS.
 type ClientCertificates struct {
 	// TrustBundles are the ClusterTrustBundles whose CAs the gateway
 	// trusts. k8scmdr copies them to the ConfigMap k8scmdr-client-ca in

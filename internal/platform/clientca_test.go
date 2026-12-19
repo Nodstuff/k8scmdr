@@ -104,7 +104,4 @@ func TestClientCertificatesOnTheGateway(t *testing.T) {
 	if strings.Contains(render(t, o), "frontend:") {
 		t.Error("frontend validation without clientCertificates")
 	}
-	if err := GatewayFor(c, v1alpha1.GatewayEnvoy).validate(); err == nil {
-		t.Error("clientCertificates accepted on Envoy")
-	}
 }

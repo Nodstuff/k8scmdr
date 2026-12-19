@@ -463,10 +463,14 @@ func newManager(ctx context.Context, log io.Writer) (*cluster.Manager, error) {
 }
 
 func platformFor(cfg *config.Config, cacheDir string, log io.Writer, dns *route53.Client) withReaper {
-	return withReaper{core.Platform{ForClusters: platform.ForClusters{
-		CacheDir: cacheDir, Log: log, ACMEEmail: cfg.ACME.Email, ACMEStaging: cfg.ACME.Staging,
-		Records: platform.Route53Records{Client: dns},
-	}}}
+	return withReaper{core.Platform{ForClusters: forClusters(cfg, cacheDir, log, platform.Route53Records{Client: dns})}}
+}
+
+// forClusters is the platform installer for `cluster up` and for a
+// sandbox's gateway alike. records may be nil where the cluster's record is
+// not saved afterwards: public DNS is then left to `cluster up`.
+func forClusters(cfg *config.Config, cacheDir string, log io.Writer, records platform.Records) platform.ForClusters {
+	return platform.ForClusters{CacheDir: cacheDir, Log: log, ACMEEmail: cfg.ACME.Email, ACMEStaging: cfg.ACME.Staging, Records: records}
 }
 
 // withReaper installs the platform and core, then the reaper, which
