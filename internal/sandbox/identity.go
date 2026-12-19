@@ -3,6 +3,8 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -10,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+	"github.com/Nodstuff/k8scmdr/internal/core"
 )
 
 // ShortName is the name k8scmdr knows a Kubernetes username by: for an AWS
@@ -22,6 +25,34 @@ func ShortName(username string) string {
 	username, _, _ = strings.Cut(username, "@")
 	return username
 }
+
+// DefaultName is the name a sandbox gets when none is given, in the CLI and
+// the TUI alike: <user>-<project>. When that is too long for a sandbox name
+// the user part is cut, not the Project's, so two Projects never share a
+// default name; a Project name too long on its own is cut and ends in a hash
+// of the whole name.
+func DefaultName(user, proj string) string {
+	u := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(user), "-"), "-")
+	if u == "" {
+		u = "me"
+	}
+	n := u + "-" + proj
+	if len(n) > 20 {
+		if keep := 20 - len(proj) - 1; keep >= 1 {
+			n = strings.TrimRight(u[:min(keep, len(u))], "-") + "-" + proj
+		} else {
+			h := fnv.New32a()
+			h.Write([]byte(n))
+			n = strings.TrimRight(proj[:14], "-") + fmt.Sprintf("-%05x", h.Sum32()&0xfffff)
+		}
+	}
+	if core.ValidateName(n) != nil {
+		return proj
+	}
+	return n
+}
+
+var nonLabel = regexp.MustCompile(`[^a-z0-9-]+`)
 
 // NameOf is the name k8scmdr knows a Kubernetes user by. EKS writes an SSO
 // session name such as alice@example.com into the username as

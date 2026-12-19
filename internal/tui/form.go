@@ -13,6 +13,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
+
+	"github.com/Nodstuff/k8scmdr/internal/sandbox"
 )
 
 type projectsMsg struct {
@@ -371,15 +373,10 @@ func (m Model) formView(w, h int) string {
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Top, card)
 }
 
-// defaultName is <user>-<project>, made unique among existing sandboxes.
+// defaultName is the CLI's default name, made unique among existing
+// sandboxes.
 func (m Model) defaultName(project string) string {
-	base := project
-	// Cut the user part, not the Project's, so two Projects do not share a
-	// name.
-	if u := sanitize(m.user()); u != "" && len(project) < 19 {
-		base = strings.Trim(u[:min(len(u), 19-len(project))], "-") + "-" + project
-	}
-	base = strings.Trim(trunc20(base), "-")
+	base := sandbox.DefaultName(m.user(), project)
 	name := base
 	for i := 2; m.nameTaken(name); i++ {
 		suffix := fmt.Sprintf("-%d", i)
@@ -393,19 +390,6 @@ func trunc20(s string) string {
 		return s[:20]
 	}
 	return s
-}
-
-func sanitize(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		case r == '-', r == '.', r == '_':
-			b.WriteRune('-')
-		}
-	}
-	return strings.Trim(b.String(), "-")
 }
 
 func (m Model) nameTaken(name string) bool {

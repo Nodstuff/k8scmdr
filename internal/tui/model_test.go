@@ -283,6 +283,10 @@ func TestYoursComesFromTheClusterNotTheOSUser(t *testing.T) {
 	if got := start(t, be).(Model).defaultName("billing-worker"); got != "chris-billing-worker" {
 		t.Errorf("defaultName = %q, want the user part cut, not the Project's", got)
 	}
+	eu, us := m.(Model).defaultName("payments-reconciler-eu"), m.(Model).defaultName("payments-reconciler-us")
+	if eu == us || len(eu) > 20 {
+		t.Errorf("defaultName = %q and %q, want distinct names of at most 20 characters for Projects too long for one", eu, us)
+	}
 }
 
 func TestListLoadsDoNotOverlap(t *testing.T) {

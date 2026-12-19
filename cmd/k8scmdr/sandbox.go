@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"os"
 	"path/filepath"
@@ -291,37 +290,12 @@ func expandTilde(p string) string {
 	return p
 }
 
-// defaultSandboxName is <user>-<project>. When that is too long for a
-// sandbox name the user part is cut, not the project's, so two Projects
-// never share a default name; a Project name too long on its own is cut and
-// ends in a hash of the whole name.
-func defaultSandboxName(user, proj string) string {
-	u := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(user), "-"), "-")
-	if u == "" {
-		u = "me"
-	}
-	n := u + "-" + proj
-	if len(n) > 20 {
-		if keep := 20 - len(proj) - 1; keep >= 1 {
-			n = strings.TrimRight(u[:min(keep, len(u))], "-") + "-" + proj
-		} else {
-			h := fnv.New32a()
-			h.Write([]byte(n))
-			n = strings.TrimRight(proj[:14], "-") + fmt.Sprintf("-%05x", h.Sum32()&0xfffff)
-		}
-	}
-	if core.ValidateName(n) != nil {
-		return proj
-	}
-	return n
-}
-
 // defaultNameOn is the name `up` gives a sandbox without --name. Default
 // names once came from the OS user name cut at 20 characters; a sandbox of
 // yours for the same Project still under that name is the one updated, so
 // upgrading k8scmdr does not leave it running beside a new one.
 func defaultNameOn(ctx context.Context, e *sandbox.Env, me, osUser, proj string) (string, error) {
-	n := defaultSandboxName(me, proj)
+	n := sandbox.DefaultName(me, proj)
 	old := oldDefaultSandboxName(osUser, proj)
 	if _, err := sandbox.Get(ctx, e, n); !apierrors.IsNotFound(err) {
 		return n, err

@@ -115,3 +115,24 @@ func TestVisible(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultName(t *testing.T) {
+	for _, tc := range []struct{ user, proj, want string }{
+		{"alice", "myapp", "alice-myapp"},
+		{"Alice.Smith", "api", "alice-smith-api"},
+		{"christopher", "billing-api", "christop-billing-api"},
+		{"christopher", "billing-worker", "chris-billing-worker"},
+		{"", "myapp", "me-myapp"},
+	} {
+		got := DefaultName(tc.user, tc.proj)
+		if got != tc.want {
+			t.Errorf("DefaultName(%q, %q) = %q, want %q", tc.user, tc.proj, got, tc.want)
+		}
+	}
+	a := DefaultName("alice", "payments-reconciler")
+	b := DefaultName("alice", "payments-reconciliation")
+	c := DefaultName("bob", "payments-reconciler")
+	if a == b || a == c || len(a) > 20 || !strings.HasPrefix(a, "payments-recon") {
+		t.Errorf("long Project names: %q, %q, %q; want distinct names of at most 20 characters", a, b, c)
+	}
+}
