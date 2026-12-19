@@ -15,12 +15,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
@@ -41,7 +43,37 @@ const (
 	podSelector      = "app.kubernetes.io/name=k8scmdr-vpn"
 	// gatewayKey is the Secret's key for Server.Gateway.
 	gatewayKey = "gateway"
+	// DefaultClientCIDR is the client network when spec.vpn.clientCIDR is
+	// empty.
+	DefaultClientCIDR = "10.99.0.0/24"
 )
+
+// eksServiceNetworks are the service networks EKS picks from when a cluster
+// does not set one, as k8scmdr's clusters do not.
+var eksServiceNetworks = []netip.Prefix{netip.MustParsePrefix("10.100.0.0/16"), netip.MustParsePrefix("172.20.0.0/16")}
+
+// CheckNetworks refuses a client network that overlaps the VPC or either
+// network EKS may give the cluster's services: replies to such an address
+// would not come back through the tunnel.
+func CheckNetworks(client, vpc string) error {
+	c, err := netip.ParsePrefix(client)
+	if err != nil {
+		return fmt.Errorf("vpn.clientCIDR %q: %w", client, err)
+	}
+	v, err := netip.ParsePrefix(vpc)
+	if err != nil {
+		return fmt.Errorf("network.cidr %q: %w", vpc, err)
+	}
+	if c.Overlaps(v) {
+		return fmt.Errorf("vpn.clientCIDR %s overlaps the VPC's %s; choose a range outside it", client, vpc)
+	}
+	for _, n := range eksServiceNetworks {
+		if c.Overlaps(n) {
+			return fmt.Errorf("vpn.clientCIDR %s overlaps %s, which EKS may give the cluster's services; choose a range outside it", client, n)
+		}
+	}
+	return nil
+}
 
 // Peer is one laptop. Only its public key is kept; the private key never
 // leaves the machine that joined.
@@ -195,10 +227,17 @@ func (s *Server) Ensure(ctx context.Context) (string, error) {
 	return pub, err
 }
 
-// AddPeer adds a peer, or replaces the one with the same name, keeping its
-// address. A limited peer reaches only the tunnel's DNS and the gateway;
-// see LimitsEnforced. It returns the peer and the server's public key.
-func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string, limited bool) (Peer, string, error) {
+// AddPeer adds a peer. A peer with the same name and key keeps its address;
+// one with the same name and another key is refused unless replace, which
+// gives it the new key and keeps its address. A limited peer reaches only
+// the tunnel's DNS and the gateway; see LimitsEnforced. It returns the peer
+// and the server's public key.
+func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string, limited, replace bool) (Peer, string, error) {
+	for _, f := range []struct{ field, v string }{{"name", name}, {"owner", owner}} {
+		if err := checkLine(f.field, f.v); err != nil {
+			return Peer{}, "", err
+		}
+	}
 	var (
 		peer Peer
 		pub  string
@@ -213,14 +252,20 @@ func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string, lim
 		}
 		peer = Peer{Name: name, PublicKey: publicKey, Owner: owner, Added: time.Now().UTC()}
 		used := map[string]bool{}
+		exists := false
 		for _, q := range st.peers {
 			if q.Name == name {
+				exists = true
 				was, err := s.Limited(q)
 				if err != nil {
 					return err
 				}
 				if was != limited {
 					return fmt.Errorf("peer %s exists with limited=%t; remove it first to change that", name, was)
+				}
+				if q.PublicKey != publicKey && !replace {
+					return fmt.Errorf("peer %s already exists with another key (%s, added %s); replacing its key stops the config that holds the old one from working. Pass --replace to do that, or choose another name",
+						name, orDash(q.Owner), q.Added.Format(time.DateOnly))
 				}
 				peer.Address = q.Address
 				continue
@@ -229,6 +274,10 @@ func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string, lim
 				return fmt.Errorf("that key is already peer %s", q.Name)
 			}
 			used[q.Address] = true
+		}
+		// Peers an earlier k8scmdr added under other names can still re-join.
+		if errs := validation.IsDNS1123Label(name); !exists && len(errs) > 0 {
+			return fmt.Errorf("peer name %q must be a DNS label (lowercase letters, digits and '-', at most 63 characters); choose another (for `vpn join`, pass --name NAME)", name)
 		}
 		if peer.Address == "" {
 			// .1 is the server; hand out from .2.
@@ -405,9 +454,44 @@ func (s *Server) serverConfig(st state) (string, error) {
 	fmt.Fprintf(&b, "PreUp = %s\n", limit)
 	fmt.Fprintf(&b, "PostUp = %s\nPostDown = %s\n", fmt.Sprintf(nat, "-A"), fmt.Sprintf(nat, "-D"))
 	for _, q := range st.peers {
+		if err := q.checkRenderable(); err != nil {
+			return "", err
+		}
 		fmt.Fprintf(&b, "\n# %s (%s)\n[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\n", q.Name, q.Owner, q.PublicKey, q.Address)
 	}
 	return b.String(), nil
+}
+
+// checkRenderable refuses a peer whose fields could add lines to wg0.conf,
+// which wg-quick runs as root in the server's pod. Names are not held to
+// DNS labels here, so peers an earlier k8scmdr added still load.
+func (p Peer) checkRenderable() error {
+	for _, f := range []struct{ field, v string }{{"name", p.Name}, {"owner", p.Owner}} {
+		if err := checkLine(f.field, f.v); err != nil {
+			return fmt.Errorf("%s peers.json: %w; remove the peer with `k8scmdr vpn remove`", SecretName, err)
+		}
+	}
+	if k, err := base64.StdEncoding.DecodeString(p.PublicKey); err != nil || len(k) != 32 {
+		return fmt.Errorf("%s peers.json: peer %q has no valid public key; remove it with `k8scmdr vpn remove`", SecretName, p.Name)
+	}
+	if _, err := netip.ParseAddr(p.Address); err != nil {
+		return fmt.Errorf("%s peers.json: peer %q has no valid address; remove it with `k8scmdr vpn remove`", SecretName, p.Name)
+	}
+	return nil
+}
+
+func checkLine(field, v string) error {
+	if strings.IndexFunc(v, unicode.IsControl) >= 0 {
+		return fmt.Errorf("peer %s %q has a control character", field, v)
+	}
+	return nil
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 // limitRules is the firewall for the limited range: the tunnel's DNS, the

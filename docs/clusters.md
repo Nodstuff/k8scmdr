@@ -549,7 +549,7 @@ spec:
       hostnames:
         - name: shop                 # shop.<cluster>.<zone>
           namespaces: [shop]
-      sourceRanges: []               # optional: only these client CIDRs
+      sourceRanges: []               # optional: only these client CIDRs (up to 64)
 ```
 
 - **A second Gateway, `public` in `k8scmdr-system`,** gets its own Portus

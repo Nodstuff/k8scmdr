@@ -644,7 +644,7 @@ Commands:
 ## k8scmdr vpn check
 
 Checks, in order, that the API answers through the tunnel, that this
-machine is a peer, that the VPN's load balancer has an address, that
+machine's tunnel key is a peer's, that the VPN's load balancer has an address, that
 /etc/resolver sends the cluster's names to the tunnel, and that the
 registry answers by its real name. Each failure says how to fix it.
 
@@ -664,6 +664,8 @@ Adds peer PEER to the cluster's WireGuard server with a new key and writes
 its config, for a colleague whose machine cannot reach the API yet (the
 public endpoint closes once someone joins) or for a CI job. Hand the file
 over as a secret: it holds the peer's private key. `vpn remove` revokes it.
+If PEER exists, invite refuses unless --replace, which gives it the new key
+and stops its old config.
 
 The colleague, or the CI job, installs it with
 `k8scmdr vpn join CLUSTER --config PEER.conf`, then runs
@@ -695,13 +697,16 @@ k8scmdr vpn invite dev bob --limited         # only what the gateway serves
 | `--dns` |  | send all DNS through the tunnel (for Linux and CI; macOS uses /etc/resolver from vpn join) |
 | `--limited` |  | let the peer reach only the tunnel's DNS and the gateway's HTTPS |
 | `-o`, `--output` |  | where to write the config (default PEER.conf) |
+| `--replace` |  | give an existing peer of the same name a new key; the config holding its old key stops working |
 
 ## k8scmdr vpn join
 
 Adds this machine to the cluster's WireGuard server, sends the cluster's names
 to the tunnel's DNS (asking for your password once), opens the tunnel in the
 WireGuard app and waits until sandboxes answer. Running it again is safe: it
-keeps your key and address and skips what is already done.
+keeps your key and address and skips what is already done. A new key for a
+peer name that exists needs --replace, as the config holding the old key
+stops working.
 
 Once the tunnel works it closes the API's public endpoint, so from then on
 everyone reaches the cluster through the VPN (--keep-public-api leaves it
@@ -732,6 +737,7 @@ k8scmdr vpn join dev --config alice.conf   # with a config from `vpn invite`
 | `--no-open` |  | do not open the config in the WireGuard app |
 | `-o`, `--output` |  | where to write the config (default ~/.config/k8scmdr/wireguard/k8scmdr-CLUSTER.conf) |
 | `--reimport` |  | open the config in the app even if it has not changed |
+| `--replace` |  | give an existing peer of the same name this machine's key; the config holding its old key stops working |
 | `--wait` | `3m0s` | how long to wait for the tunnel to work (0 to skip) |
 
 ## k8scmdr vpn ls

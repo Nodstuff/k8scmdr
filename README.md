@@ -256,7 +256,9 @@ k8scmdr cluster ls                    # lists the clusters in that bucket: you h
 **4. You: connect.** `vpn join --config` installs the config where k8scmdr
 looks for it, sends the cluster's names to the tunnel's DNS (sudo asks
 once), opens it in the WireGuard app and waits until the cluster answers.
-On Linux it prints the `wg-quick` command to bring the tunnel up.
+On Linux it prints the `wg-quick` command to bring the tunnel up; when the
+config's name is too long for an interface (15 characters), the command
+copies it to a shorter name under `/etc/wireguard` first.
 
 ```sh
 k8scmdr vpn join dev --config alice.conf   # connect with the config from step 2

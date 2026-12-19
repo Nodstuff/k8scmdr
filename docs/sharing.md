@@ -6,7 +6,8 @@ With `vpn: {}` in a Cluster's spec, the platform runs a WireGuard server
 behind an internet-facing load balancer on one UDP port (51820), plus a DNS
 server on the tunnel that answers every `*.<cluster>.<zone>` name with the
 gateway. WireGuard ignores packets not signed by a known peer, so the open
-port shows nothing to a scanner; `vpn.sourceRanges` narrows it further.
+port shows nothing to a scanner; `vpn.sourceRanges` (up to 64 CIDRs)
+narrows it further.
 
 ```sh
 k8scmdr vpn join dev       # one command: peer, DNS, WireGuard app, connected
@@ -22,6 +23,27 @@ there; the cluster keeps public keys only. It writes
 tunnel's DNS (sudo asks once), opens the config in the WireGuard app (or its
 App Store page), starts the tunnel and waits until the cluster's API answers
 through it. Running it again is safe: same key, same address, nothing redone.
+A peer name that already has another key, such as one taken by an invite or
+by a machine whose config was deleted, is refused unless `--replace`, which
+gives the peer this machine's key and stops the config holding the old one.
+`vpn invite` refuses an existing name the same way. A new peer's name must be
+a DNS label (lowercase letters, digits and `-`, at most 63 characters); the
+default `<user>-<host>` is made into one. A peer added under another name by an
+earlier k8scmdr can still re-join under it.
+
+On Linux, `join` prints the `wg-quick` command instead of opening an app.
+wg-quick names the interface after the file, and interface names stop at 15
+characters, so for a longer cluster name the command copies the config to
+`/etc/wireguard/k8s-<cluster>.conf` (shortened, with a hash, past 11
+characters) and brings that up.
+
+`vpn check` finds this machine's peer by the key in its tunnel config, so it
+works for a machine that joined with an invite under another name.
+
+`vpn.clientCIDR` (default `10.99.0.0/24`) must be an IPv4 network of /29 or
+larger. `cluster up` refuses one that overlaps the VPC's `network.cidr` or
+either service network EKS may pick (`10.100.0.0/16`, `172.20.0.0/16`),
+before Terraform runs.
 
 Only the tunnel's DNS server and the cluster's service network go through
 the tunnel; the rest of your traffic is untouched. The registry is a route on

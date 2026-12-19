@@ -200,7 +200,13 @@
                 "cidr": {
                   "default": "10.60.0.0/16",
                   "description": "CIDR of the new VPC.",
-                  "type": "string"
+                  "type": "string",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "must be an IPv4 CIDR, such as 10.60.0.0/16",
+                      "rule": "isCIDR(self) \u0026\u0026 cidr(self).ip().family() == 4"
+                    }
+                  ]
                 },
                 "create": {
                   "type": "boolean"
@@ -559,9 +565,17 @@
                 "sourceRanges": {
                   "description": "SourceRanges, if set, are the only client CIDRs the load balancer\naccepts. Empty: anyone.",
                   "items": {
+                    "maxLength": 43,
                     "type": "string"
                   },
-                  "type": "array"
+                  "maxItems": 64,
+                  "type": "array",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "each entry must be a CIDR, such as 203.0.113.0/24",
+                      "rule": "self.all(r, isCIDR(r))"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -667,7 +681,13 @@
             "clientCIDR": {
               "default": "10.99.0.0/24",
               "description": "ClientCIDR is where peer addresses come from. The server takes the\nfirst address. It must not overlap the VPC or the service network.",
-              "type": "string"
+              "type": "string",
+              "x-kubernetes-validations": [
+                {
+                  "message": "must be an IPv4 CIDR of /29 or larger, such as 10.99.0.0/24",
+                  "rule": "isCIDR(self) \u0026\u0026 cidr(self).ip().family() == 4 \u0026\u0026 cidr(self).prefixLength() \u003c= 29"
+                }
+              ]
             },
             "port": {
               "default": 51820,
@@ -680,10 +700,18 @@
             "sourceRanges": {
               "description": "SourceRanges limits who can reach the port, such as the office's\negress addresses. Empty means anywhere.",
               "items": {
+                "maxLength": 43,
                 "type": "string"
               },
+              "maxItems": 64,
               "type": "array",
-              "x-kubernetes-list-type": "set"
+              "x-kubernetes-list-type": "set",
+              "x-kubernetes-validations": [
+                {
+                  "message": "each entry must be a CIDR, such as 203.0.113.0/24",
+                  "rule": "self.all(r, isCIDR(r))"
+                }
+              ]
             }
           },
           "type": "object"

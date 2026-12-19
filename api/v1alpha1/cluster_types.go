@@ -39,6 +39,7 @@ type NetworkSpec struct {
 	Create bool `json:"create,omitempty"`
 	// CIDR of the new VPC.
 	// +kubebuilder:default="10.60.0.0/16"
+	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self).ip().family() == 4",message="must be an IPv4 CIDR, such as 10.60.0.0/16"
 	// +optional
 	CIDR string `json:"cidr,omitempty"`
 }
@@ -285,11 +286,15 @@ type VPNSpec struct {
 	// ClientCIDR is where peer addresses come from. The server takes the
 	// first address. It must not overlap the VPC or the service network.
 	// +kubebuilder:default="10.99.0.0/24"
+	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self).ip().family() == 4 && cidr(self).prefixLength() <= 29",message="must be an IPv4 CIDR of /29 or larger, such as 10.99.0.0/24"
 	// +optional
 	ClientCIDR string `json:"clientCIDR,omitempty"`
 
 	// SourceRanges limits who can reach the port, such as the office's
 	// egress addresses. Empty means anywhere.
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=43
+	// +kubebuilder:validation:XValidation:rule="self.all(r, isCIDR(r))",message="each entry must be a CIDR, such as 203.0.113.0/24"
 	// +optional
 	// +listType=set
 	SourceRanges []string `json:"sourceRanges,omitempty"`
@@ -424,6 +429,9 @@ type PublicGateway struct {
 
 	// SourceRanges, if set, are the only client CIDRs the load balancer
 	// accepts. Empty: anyone.
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=43
+	// +kubebuilder:validation:XValidation:rule="self.all(r, isCIDR(r))",message="each entry must be a CIDR, such as 203.0.113.0/24"
 	// +optional
 	SourceRanges []string `json:"sourceRanges,omitempty"`
 }

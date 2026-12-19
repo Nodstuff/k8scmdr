@@ -24,6 +24,7 @@ import (
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 	"github.com/Nodstuff/k8scmdr/internal/infra"
 	"github.com/Nodstuff/k8scmdr/internal/state"
+	"github.com/Nodstuff/k8scmdr/internal/vpn"
 )
 
 // AnnotationAPIAllowlist holds the comma-separated CIDRs allowed to reach the
@@ -133,6 +134,15 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 	}
 	if err := m.checkPodIdentities(spec); err != nil {
 		return nil, err
+	}
+	if v := spec.Spec.VPN; v != nil {
+		client := v.ClientCIDR
+		if client == "" {
+			client = vpn.DefaultClientCIDR
+		}
+		if err := vpn.CheckNetworks(client, vpcCIDR(spec)); err != nil {
+			return nil, err
+		}
 	}
 	id, err := m.Caller(ctx)
 	if err != nil {
@@ -478,12 +488,16 @@ func (m *Manager) runner(name string) infra.Runner {
 	})
 }
 
+func vpcCIDR(c *v1alpha1.Cluster) string {
+	if n := c.Spec.EKS.Network; n != nil && n.CIDR != "" {
+		return n.CIDR
+	}
+	return "10.60.0.0/16"
+}
+
 // Vars turns a Cluster into the eks module's inputs.
 func Vars(c *v1alpha1.Cluster) map[string]any {
-	cidr := "10.60.0.0/16"
-	if n := c.Spec.EKS.Network; n != nil && n.CIDR != "" {
-		cidr = n.CIDR
-	}
+	cidr := vpcCIDR(c)
 	groups := make([]map[string]any, 0, len(c.Spec.EKS.NodeGroups))
 	for _, g := range c.Spec.EKS.NodeGroups {
 		groups = append(groups, map[string]any{
