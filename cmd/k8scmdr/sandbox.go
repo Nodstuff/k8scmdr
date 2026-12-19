@@ -57,7 +57,7 @@ func pickCluster(name string) (string, error) {
 		return names[0], nil
 	}
 	if len(names) == 0 {
-		return "", errors.New("no clusters on this machine; run `k8scmdr cluster up` first")
+		return "", errors.New("no clusters on this machine: join one with `k8scmdr vpn join NAME --config FILE` (from an admin's `vpn invite`), or `k8scmdr cluster kubeconfig NAME` while its public endpoint is open; or make your own with `k8scmdr cluster up -f FILE`")
 	}
 	return "", fmt.Errorf("give -c CLUSTER (one of %s)", strings.Join(names, ", "))
 }

@@ -412,7 +412,7 @@ func waitConnected(ctx context.Context, w io.Writer, cluster, domain string, d t
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("the tunnel is not working yet; activate it in the WireGuard app, then run `k8scmdr vpn check`")
+			return fmt.Errorf("the tunnel is not working yet; activate it in the WireGuard app, then run `k8scmdr vpn check %s`", cluster)
 		case <-time.After(2 * time.Second):
 		}
 	}
