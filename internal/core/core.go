@@ -278,6 +278,9 @@ func Install(ctx context.Context, e *Env) error {
 	if err := e.ensureNamespace(ctx); err != nil {
 		return err
 	}
+	if err := platform.ApplyNetworkPolicy(ctx, e.Kube, Namespace, networkPolicy(e.Cluster)); err != nil {
+		return fmt.Errorf("core network policy: %w", err)
+	}
 	for _, name := range names {
 		p, _ := Lookup(name)
 		if err := p.Prepare(ctx, e); err != nil {

@@ -159,6 +159,29 @@ NetworkPolicy is enforced: the VPC CNI add-on runs with
 NetworkPolicy and ignores it.) The registry route takes request bodies up to
 100 GiB, so large image layers push through the gateway.
 
+k8scmdr's own NetworkPolicies admit only ingress it knows a caller for:
+
+| Policy | Admits |
+|---|---|
+| `k8scmdr-sandbox`, in each sandbox's namespaces | The sandbox's own namespaces, the gateway (Portus's data planes and pods, Envoy's proxies) and the VPN server. `up` writes it before anything else is installed, and again in the namespaces the release made. Other sandboxes and other namespaces reach a sandbox through the gateway, by its hostnames. |
+| `k8scmdr-core`, in `k8scmdr-core` | The core itself; the reaper, to Postgres, NATS and Dex's gRPC API; the gateway, to Dex's issuer; and, to Postgres and NATS, sandboxes' namespaces, the namespaces in `spec.access.namespaced` and the VPN server. Dex's gRPC API has no authentication, so nothing else reaches it. |
+
+- The kubelet's probes and `kubectl port-forward` are not filtered, so
+  k8scmdr itself, which reaches the core through port-forwards, needs no
+  rule.
+- Full VPN peers reach Services through the VPN server, which masquerades,
+  so they pass both policies as it does.
+- Policies add up. A sandbox that must admit more, such as an admission
+  webhook the API server calls, adds its own NetworkPolicy beside
+  `k8scmdr-sandbox`.
+- An app outside a sandbox that holds a tenant's credentials reaches
+  Postgres and NATS only from a namespace listed in `spec.access.namespaced`.
+- A sandbox deployed by an earlier k8scmdr gets its policy at its next `up`.
+- The registry has no policy. Nodes pull through its NodePort, so their
+  connections come from node addresses, which the VPC CNI takes from the
+  same subnets as pods: a rule that admits the nodes admits every pod. Set
+  `spec.registry.pushAuth` to stop pods pushing.
+
 ## Operators
 
 A project may bring its own custom resources, such as a CloudNativePG
