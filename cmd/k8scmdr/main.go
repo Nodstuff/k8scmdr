@@ -66,7 +66,7 @@ func newRoot() *cobra.Command {
 			"With no command, k8scmdr opens a terminal UI listing every sandbox on every\n" +
 			"cluster, where n makes a new one. The commands below do the same from a\n" +
 			"shell or CI. Start with `k8scmdr cluster up` for a cluster of your own, or\n" +
-			"`k8scmdr cluster kubeconfig` for one someone else runs.",
+			"`k8scmdr vpn join NAME --config FILE` for one someone else runs.",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,

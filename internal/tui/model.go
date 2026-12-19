@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"charm.land/bubbles/v2/help"
@@ -58,8 +59,11 @@ type Model struct {
 	rows        []SandboxRow
 	rowsErr     error
 	loaded      bool
-	cursor      int
-	details     map[string]*detailState
+	// rowLoads is shared by every copy of the Model, so a slow cluster does
+	// not pile loads up behind each other.
+	rowLoads *rowLoads
+	cursor   int
+	details  map[string]*detailState
 
 	screen screen
 	sel    SandboxRow
@@ -72,7 +76,7 @@ type Model struct {
 
 // New returns the TUI's model.
 func New(version string, be Backend) Model {
-	m := Model{be: be, version: version, details: map[string]*detailState{}}
+	m := Model{be: be, version: version, details: map[string]*detailState{}, rowLoads: &rowLoads{}}
 	m.setTheme(true)
 	m.spin = spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(m.th.warnText))
 	return m
@@ -145,8 +149,19 @@ func (m Model) loadClusters() tea.Cmd {
 	}
 }
 
+// rowLoads says whether the list is loading, and whether it must load
+// again once that load ends.
+type rowLoads struct{ running, again atomic.Bool }
+
+// loadRows fetches the list. If a load is already running it loads once more
+// when that one ends, since that load may have started before the change it
+// is asked to show.
 func (m Model) loadRows() tea.Cmd {
 	if m.be.Sandboxes == nil {
+		return nil
+	}
+	if !m.rowLoads.running.CompareAndSwap(false, true) {
+		m.rowLoads.again.Store(true)
 		return nil
 	}
 	f := m.be.Sandboxes
@@ -198,6 +213,17 @@ func (m Model) target() (SandboxRow, bool) {
 	return m.selected()
 }
 
+// user is the caller's name as the cluster knows it, once a sandbox of
+// theirs shows it, else the Backend's.
+func (m Model) user() string {
+	for _, r := range m.rows {
+		if r.Mine && r.Owner != "" {
+			return r.Owner
+		}
+	}
+	return m.be.User
+}
+
 func (m *Model) say(text string, bad bool) {
 	m.toast = toast{text: text, bad: bad, at: time.Now()}
 }
@@ -232,15 +258,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clusters, m.clustersErr = msg.rows, msg.err
 		return m, nil
 	case rowsMsg:
+		m.rowLoads.running.Store(false)
+		var again tea.Cmd
+		if m.rowLoads.again.Swap(false) {
+			again = m.loadRows()
+		}
 		m.loaded = true
 		m.rows, m.rowsErr = msg.rows, msg.err
 		if m.cursor >= len(m.rows) {
 			m.cursor = max(len(m.rows)-1, 0)
 		}
 		if r, ok := m.selected(); ok && m.screen == scrHome {
-			return m, m.loadDetail(r, false)
+			return m, tea.Batch(again, m.loadDetail(r, false))
 		}
-		return m, nil
+		return m, again
 	case detailMsg:
 		st := m.details[msg.key]
 		if st == nil {
@@ -260,7 +291,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch m.screen {
 		case scrHome:
-			cmds = append(cmds, m.loadRows())
+			if !m.rowLoads.running.Load() {
+				cmds = append(cmds, m.loadRows())
+			}
 			if r, ok := m.selected(); ok {
 				cmds = append(cmds, m.loadDetail(r, true))
 			}
@@ -556,8 +589,8 @@ func (m Model) header(w int) string {
 	if m.clustersErr != nil {
 		pills = append(pills, m.th.badText.Render("clusters: "+trunc(firstLine(m.clustersErr.Error()), 40)))
 	}
-	if m.be.User != "" {
-		pills = append(pills, m.th.dim.Render(m.be.User))
+	if u := m.user(); u != "" {
+		pills = append(pills, m.th.dim.Render(u))
 	}
 	right := strings.Join(pills, m.th.faintText.Render("  │  "))
 	gap := max(w-lipgloss.Width(left)-lipgloss.Width(right)-1, 1)

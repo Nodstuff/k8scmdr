@@ -178,7 +178,9 @@ func newFixture(t *testing.T, user string, rec Record, nss ...corev1.Namespace) 
 		},
 	}
 	if rec.Release != "" {
-		rec.Sandbox = &v1alpha1.Sandbox{}
+		if rec.Sandbox == nil {
+			rec.Sandbox = &v1alpha1.Sandbox{}
+		}
 		if err := save(context.Background(), f.e, "sbx-app", &rec); err != nil {
 			t.Fatal(err)
 		}
@@ -284,17 +286,22 @@ func TestDownWithoutARecordStillDeletesOwnedNamespaces(t *testing.T) {
 	}
 }
 
-func TestDownOfASandboxThatIsGoneLeavesLabelledNamespaces(t *testing.T) {
+func TestDownOfASandboxThatIsGoneTouchesNothing(t *testing.T) {
 	nss := clusterNamespaces()[1:] // no sbx-app
-	f := newFixture(t, "system:serviceaccount:k8scmdr-system:k8scmdr-reaper", Record{}, nss...)
-	if err := Down(context.Background(), f.e, "app"); err != nil {
+	f := newFixture(t, "alice", Record{}, nss...)
+	tenant := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tenant-app", Namespace: core.Namespace}}
+	if _, err := f.k.CoreV1().Secrets(core.Namespace).Create(context.Background(), tenant, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
+	}
+	err := Down(context.Background(), f.e, "app")
+	if err == nil || !strings.Contains(err.Error(), "no sandbox app") {
+		t.Fatalf("err = %v, want one that says there is no such sandbox", err)
 	}
 	if got := f.names(t); len(got) != len(nss) {
 		t.Errorf("deleted %d namespaces for a sandbox that does not exist", len(nss)-len(got))
 	}
-	if !strings.Contains(f.log.String(), "leaving namespace app-one: sandbox app does not exist") {
-		t.Errorf("not reported:\n%s", f.log)
+	if _, err := f.k.CoreV1().Secrets(core.Namespace).Get(context.Background(), "tenant-app", metav1.GetOptions{}); err != nil {
+		t.Errorf("the tenant of that name was deleted: %v", err)
 	}
 }
 
@@ -379,6 +386,46 @@ func TestListShowsOnlySandboxes(t *testing.T) {
 	// carry labels.
 	if !slices.Equal(names, []string{"app", "other"}) {
 		t.Errorf("rows = %v", names)
+	}
+}
+
+func TestListCountsEachSandboxsPodsInThreeRequests(t *testing.T) {
+	f := newFixture(t, "alice", Record{Release: "demo", DeployedAt: t0}, clusterNamespaces()...)
+	pod := func(ns, name string, ready bool, waiting string) *corev1.Pod {
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
+		if ready {
+			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		}
+		if waiting != "" {
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: waiting}}}}
+		}
+		return p
+	}
+	for _, p := range []*corev1.Pod{
+		pod("sbx-app", "api-0", true, ""), pod("sbx-app", "web-0", false, "CrashLoopBackOff"),
+		pod("sbx-other", "db-0", true, ""), pod("app-one", "stray-0", false, "ImagePullBackOff"),
+	} {
+		if _, err := f.k.CoreV1().Pods(p.Namespace).Create(context.Background(), p, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.k.ClearActions()
+	rows, err := List(context.Background(), f.e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.k.Actions()); n != 3 {
+		t.Errorf("%d requests, want 3 however many sandboxes there are", n)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	app, other := rows[0], rows[1]
+	if app.Ready != 1 || app.Total != 2 || app.Problem != "web-0: CrashLoopBackOff" || !app.DeployedAt.Equal(t0) {
+		t.Errorf("app = %+v", app)
+	}
+	if other.Ready != 1 || other.Total != 1 || other.Problem != "" || !other.DeployedAt.IsZero() {
+		t.Errorf("other = %+v (a pod outside the sandbox's namespace must not count)", other)
 	}
 }
 

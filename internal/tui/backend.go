@@ -27,6 +27,9 @@ type SandboxRow struct {
 	// ExpiresAt is zero when the sandbox never expires.
 	ExpiresAt time.Time
 	Problem   string
+	// Mine is true when Owner is the caller, by the name the cluster knows
+	// them by.
+	Mine bool
 }
 
 // Key identifies a sandbox across clusters.
@@ -116,7 +119,9 @@ type Deployed struct {
 // Backend is what the TUI drives. Any field may be nil; the TUI hides what
 // it cannot do.
 type Backend struct {
-	// User is who is running the TUI, for default names and "yours".
+	// User is who is running the TUI, shown until a sandbox of theirs names
+	// them as the cluster does. Whose a sandbox is comes from
+	// SandboxRow.Mine.
 	User      string
 	Clusters  func(ctx context.Context) ([]ClusterRow, error)
 	Sandboxes func(ctx context.Context) ([]SandboxRow, error)

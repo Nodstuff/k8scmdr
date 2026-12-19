@@ -209,7 +209,9 @@ func (in *Installer) release(ctx context.Context, cfg *action.Configuration, r R
 // unstick recovers a release left pending by an install or upgrade that was
 // killed part-way, which otherwise blocks every later one with "another
 // operation is in progress": a pending upgrade or rollback is rolled back to
-// the previous revision, a pending first install is uninstalled.
+// the previous revision, a pending first install is uninstalled. A release
+// pending for less than timeout may be another deploy still running, so it
+// is left alone and unstick says to wait.
 func (in *Installer) unstick(cfg *action.Configuration, name string, rels []ri.Releaser, timeout time.Duration) error {
 	if len(rels) == 0 {
 		return nil
@@ -217,6 +219,10 @@ func (in *Installer) unstick(cfg *action.Configuration, name string, rels []ri.R
 	rel, ok := rels[len(rels)-1].(*release.Release)
 	if !ok || rel.Info == nil || !rel.Info.Status.IsPending() {
 		return nil
+	}
+	if age := time.Since(rel.Info.LastDeployed); age < timeout {
+		return fmt.Errorf("another operation on %s is in progress (%s, started %s ago); wait for it to finish, or try again in %s, when it counts as stuck and is undone",
+			name, rel.Info.Status, age.Round(time.Second), (timeout - age).Round(time.Second))
 	}
 	fmt.Fprintf(in.log(), "platform: %s was left %s (revision %d); recovering\n", name, rel.Info.Status, rel.Version)
 	if rel.Version <= 1 {

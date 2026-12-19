@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"os"
-	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 	"github.com/Nodstuff/k8scmdr/internal/config"
 	"github.com/Nodstuff/k8scmdr/internal/core"
+	"github.com/Nodstuff/k8scmdr/internal/platform"
 	"github.com/Nodstuff/k8scmdr/internal/project"
 	"github.com/Nodstuff/k8scmdr/internal/sandbox"
 )
@@ -56,7 +58,7 @@ func pickCluster(name string) (string, error) {
 		return names[0], nil
 	}
 	if len(names) == 0 {
-		return "", errors.New("no clusters on this machine; run `k8scmdr cluster up` first")
+		return "", errors.New("no clusters on this machine: join one with `k8scmdr vpn join NAME --config FILE` (from an admin's `vpn invite`), or `k8scmdr cluster kubeconfig NAME` while its public endpoint is open; or make your own with `k8scmdr cluster up -f FILE`")
 	}
 	return "", fmt.Errorf("give -c CLUSTER (one of %s)", strings.Join(names, ", "))
 }
@@ -98,8 +100,9 @@ func newUp() *cobra.Command {
 		Short: "Create or update a sandbox and print its URLs",
 		Long: "Creates the sandbox's namespace and its tenant on the cluster's core, builds\n" +
 			"its images from your checkout and pushes them to the cluster's registry, then\n" +
-			"installs the chart and waits until it is ready. Running it again deploys\n" +
-			"again with the same passwords and tenant.",
+			"installs the chart and waits until it is ready. With --project and no\n" +
+			"--source, nothing is built and the chart's own images run. Running it again\n" +
+			"deploys again with the same passwords and tenant.",
 		Example: "  k8scmdr up --project myapp --source ~/src/myapp --addon ui\n" +
 			"  k8scmdr up -f sandbox.yaml",
 		Args: cobra.NoArgs,
@@ -132,6 +135,12 @@ func runUp(ctx context.Context, stdout, stderr io.Writer, o upOpts) error {
 	var s *v1alpha1.Sandbox
 	dir := ""
 	if o.file != "" {
+		if err := projectOnlyFlags(o.renderOpts); err != nil {
+			return err
+		}
+		if o.name != "" {
+			return errors.New("--name goes with --project; a Sandbox file names the sandbox in metadata.name")
+		}
 		var err error
 		if s, err = readSandbox(o.file); err != nil {
 			return err
@@ -171,7 +180,13 @@ func upWith(ctx context.Context, e *sandbox.Env, o upOpts, s *v1alpha1.Sandbox, 
 	}
 	if s == nil {
 		if o.name == "" {
-			o.name = defaultSandboxName(o.project)
+			me, err := sandbox.Me(ctx, e)
+			if err != nil {
+				return nil, nil, err
+			}
+			if o.name, err = defaultNameOn(ctx, e, me, currentUser(), o.project); err != nil {
+				return nil, nil, err
+			}
 		}
 		if o.source != "" {
 			abs, err := filepath.Abs(expandTilde(o.source))
@@ -182,6 +197,9 @@ func upWith(ctx context.Context, e *sandbox.Env, o upOpts, s *v1alpha1.Sandbox, 
 		}
 		if s, err = sandboxFor(o.renderOpts, proj); err != nil {
 			return nil, nil, err
+		}
+		if o.source == "" && !o.noBuild {
+			s.Spec.Build = nil
 		}
 		s.APIVersion, s.Kind = v1alpha1.GroupVersion.String(), "Sandbox"
 	}
@@ -235,6 +253,26 @@ func ago(t time.Time) string {
 	return strings.TrimSuffix(d.String(), "0s") + " ago"
 }
 
+// expiry says when a sandbox expiring at t goes: "in 3h0m", or "overdue
+// 12m" once that has passed.
+func expiry(t time.Time) string {
+	if d := time.Since(t).Round(time.Minute); d > 0 {
+		return "overdue " + strings.TrimSuffix(d.String(), "0s")
+	}
+	return "in " + until(t)
+}
+
+// reaperLate is how far past its expiry a sandbox must be before `ls` and
+// `status` say the reaper may be broken. The reaper sweeps every 30s, but
+// each teardown may take up to 10 minutes and it takes them one at a time.
+const reaperLate = 30 * time.Minute
+
+// overdueHint warns of sandboxes the reaper should have deleted by now.
+func overdueHint(cluster string, names []string) string {
+	return fmt.Sprintf("warning: more than %s past expiry on %s: %s. The cluster's reaper may be down or failing to delete them; `kubectl -n %s logs deploy/k8scmdr-reaper` says which",
+		strings.TrimSuffix(reaperLate.String(), "0s"), cluster, strings.Join(names, ", "), platform.Namespace)
+}
+
 // until says how long until t, to the minute.
 func until(t time.Time) string {
 	d := time.Until(t).Round(time.Minute)
@@ -253,13 +291,62 @@ func expandTilde(p string) string {
 	return p
 }
 
-// defaultSandboxName is <user>-<project>, cut to fit a sandbox name.
-func defaultSandboxName(proj string) string {
-	u := "me"
-	if cu, err := user.Current(); err == nil {
-		u = strings.ToLower(nonLabel.ReplaceAllString(strings.ToLower(cu.Username), "-"))
+// defaultSandboxName is <user>-<project>. When that is too long for a
+// sandbox name the user part is cut, not the project's, so two Projects
+// never share a default name; a Project name too long on its own is cut and
+// ends in a hash of the whole name.
+func defaultSandboxName(user, proj string) string {
+	u := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(user), "-"), "-")
+	if u == "" {
+		u = "me"
 	}
-	n := strings.Trim(u+"-"+proj, "-")
+	n := u + "-" + proj
+	if len(n) > 20 {
+		if keep := 20 - len(proj) - 1; keep >= 1 {
+			n = strings.TrimRight(u[:min(keep, len(u))], "-") + "-" + proj
+		} else {
+			h := fnv.New32a()
+			h.Write([]byte(n))
+			n = strings.TrimRight(proj[:14], "-") + fmt.Sprintf("-%05x", h.Sum32()&0xfffff)
+		}
+	}
+	if core.ValidateName(n) != nil {
+		return proj
+	}
+	return n
+}
+
+// defaultNameOn is the name `up` gives a sandbox without --name. Default
+// names once came from the OS user name cut at 20 characters; a sandbox of
+// yours for the same Project still under that name is the one updated, so
+// upgrading k8scmdr does not leave it running beside a new one.
+func defaultNameOn(ctx context.Context, e *sandbox.Env, me, osUser, proj string) (string, error) {
+	n := defaultSandboxName(me, proj)
+	old := oldDefaultSandboxName(osUser, proj)
+	if _, err := sandbox.Get(ctx, e, n); !apierrors.IsNotFound(err) {
+		return n, err
+	}
+	r, err := sandbox.Get(ctx, e, old)
+	if apierrors.IsNotFound(err) {
+		return n, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("checking for your sandbox %s from an older k8scmdr: %w; give --name to skip the check", old, err)
+	}
+	if r.Sandbox.Spec.Project != proj || r.Sandbox.Spec.Owner != me {
+		return n, nil
+	}
+	fmt.Fprintf(e.Log, "→ updating your sandbox %s, named as older k8scmdr versions did; --name %s starts one under the new default name\n", old, n)
+	return old, nil
+}
+
+// oldDefaultSandboxName is the default name before it came from the
+// cluster's name for you.
+func oldDefaultSandboxName(osUser, proj string) string {
+	if osUser == "" {
+		osUser = "me"
+	}
+	n := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(osUser), "-")+"-"+proj, "-")
 	if len(n) > 20 {
 		n = strings.TrimRight(n[:20], "-")
 	}
@@ -344,10 +431,13 @@ func newLs() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ls",
 		Short: "List the sandboxes on every cluster",
-		Long: "Lists the sandboxes on every ready cluster, or on one with -c. EXPIRES is\n" +
-			"when the cluster's reaper deletes the sandbox; deploying again or\n" +
-			"`k8scmdr extend` moves it. PROBLEM is the first thing stopping it from\n" +
-			"being ready. You see your own sandboxes; cluster admins see everyone's.",
+		Long: "Lists the sandboxes on every cluster in the state bucket that this machine\n" +
+			"has a kubeconfig for, or on one with -c, and notes on stderr the clusters\n" +
+			"it leaves out or that are not Ready. EXPIRES is when the cluster's reaper\n" +
+			"deletes the sandbox; deploying again or `k8scmdr extend` moves it. A\n" +
+			"sandbox well overdue gets a warning: the reaper is down or failing.\n" +
+			"PROBLEM is the first thing stopping it from being ready. You see your own\n" +
+			"sandboxes; cluster admins see everyone's.",
 		Example: "  k8scmdr ls\n" +
 			"  k8scmdr ls -c dev",
 		Args: cobra.NoArgs,
@@ -355,14 +445,11 @@ func newLs() *cobra.Command {
 			ctx := cmd.Context()
 			names := []string{clusterName}
 			if clusterName == "" {
-				var err error
-				if names, err = readyClusters(ctx, cmd.ErrOrStderr()); err != nil {
-					return err
-				}
+				names = lsClusters(ctx, cmd.ErrOrStderr())
 			}
 			t := newTable(cmd.OutOrStdout())
 			fmt.Fprintln(t, "CLUSTER\tNAME\tPROJECT\tOWNER\tPHASE\tPODS\tDEPLOYED\tEXPIRES\tPROBLEM")
-			var failed []string
+			var failed, notes []string
 			for _, name := range names {
 				rows, err := listOn(ctx, name)
 				if err != nil {
@@ -370,19 +457,29 @@ func newLs() *cobra.Command {
 					failed = append(failed, name)
 					continue
 				}
+				var late []string
 				for _, r := range rows {
 					dep, exp := "-", "never"
 					if !r.DeployedAt.IsZero() {
 						dep = ago(r.DeployedAt)
 					}
 					if !r.ExpiresAt.IsZero() {
-						exp = "in " + until(r.ExpiresAt)
+						exp = expiry(r.ExpiresAt)
+						if time.Since(r.ExpiresAt) > reaperLate {
+							late = append(late, r.Name)
+						}
 					}
 					fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n", name, r.Name, orDash(r.Project), orDash(r.Owner), r.Phase(), r.Ready, r.Total, dep, exp, orDash(r.Problem))
+				}
+				if len(late) > 0 {
+					notes = append(notes, overdueHint(name, late))
 				}
 			}
 			if err := t.Flush(); err != nil {
 				return err
+			}
+			for _, n := range notes {
+				fmt.Fprintln(cmd.ErrOrStderr(), n)
 			}
 			if len(failed) > 0 {
 				return fmt.Errorf("could not list %s", strings.Join(failed, ", "))
@@ -394,25 +491,53 @@ func newLs() *cobra.Command {
 	return cmd
 }
 
-// readyClusters names every cluster whose record says it is Ready.
-func readyClusters(ctx context.Context, log io.Writer) ([]string, error) {
-	m, err := newManager(ctx, log)
-	if err != nil {
-		return nil, err
-	}
-	cs, err := m.List(ctx)
-	if unreadable(err) {
-		fmt.Fprintln(log, "warning:", err)
-	} else if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, c := range cs {
-		if c.Status.Phase == "Ready" {
-			names = append(names, c.Name)
+// lsClusters names the clusters `ls` lists: every one this machine has a
+// kubeconfig for and the state bucket has a record of. The others, and those
+// whose record is not Ready, are noted on log; `ls` does not fail for them.
+func lsClusters(ctx context.Context, log io.Writer) []string {
+	names := clusterNames()
+	m, err := newManager(ctx, io.Discard)
+	if err == nil {
+		var cs []*v1alpha1.Cluster
+		cs, err = m.List(ctx)
+		if unreadable(err) {
+			fmt.Fprintln(log, "warning:", err)
+			err = nil
+		}
+		if err == nil {
+			var notes []string
+			names, notes = lsNotes(cs, names)
+			for _, n := range notes {
+				fmt.Fprintf(log, "note: %s\n", n)
+			}
 		}
 	}
-	return names, nil
+	if err != nil {
+		fmt.Fprintf(log, "note: could not read the cluster records, so only clusters with a kubeconfig here are listed: %v\n", err)
+	}
+	return names
+}
+
+// lsNotes picks the joined clusters that have a record, and says which it
+// leaves out (no kubeconfig here, or no record) and which it lists although
+// they are not Ready.
+func lsNotes(records []*v1alpha1.Cluster, joined []string) (list, notes []string) {
+	for _, c := range records {
+		switch {
+		case !slices.Contains(joined, c.Name):
+			notes = append(notes, fmt.Sprintf("%s is not on this machine: join it with `k8scmdr vpn join %s --config FILE` (from an admin's `vpn invite`), or `k8scmdr cluster kubeconfig %s` while its public endpoint is open", c.Name, c.Name, c.Name))
+			continue
+		case c.Status.Phase != "Ready":
+			notes = append(notes, fmt.Sprintf("%s is %s, not Ready; `k8scmdr cluster ls` says more", c.Name, orDash(string(c.Status.Phase))))
+		}
+		list = append(list, c.Name)
+	}
+	for _, n := range joined {
+		if !slices.Contains(list, n) {
+			notes = append(notes, fmt.Sprintf("%s has a kubeconfig here but no record in the state bucket, so it is not listed; if it was deleted, remove kubeconfig/%s.yaml from k8scmdr's config directory", n, n))
+		}
+	}
+	return list, notes
 }
 
 func listOn(ctx context.Context, cluster string) ([]sandbox.Row, error) {
@@ -534,7 +659,10 @@ func writeStatus(ctx context.Context, e *sandbox.Env, name string, w io.Writer) 
 		if at.IsZero() {
 			fmt.Fprintln(w, "Expires: never")
 		} else {
-			fmt.Fprintf(w, "Expires: in %s, at %s (`k8scmdr extend %s` keeps it longer)\n", until(at), at.Local().Format("Mon 2 Jan 15:04"), name)
+			fmt.Fprintf(w, "Expires: %s, at %s (`k8scmdr extend %s` keeps it longer)\n", expiry(at), at.Local().Format("Mon 2 Jan 15:04"), name)
+			if time.Since(at) > reaperLate {
+				fmt.Fprintln(w, overdueHint(e.Core.Cluster.Name, []string{name}))
+			}
 		}
 	}
 	fmt.Fprintln(w)
@@ -627,8 +755,10 @@ func clusterNames() []string {
 	all, _ := filepath.Glob(filepath.Join(dir, "kubeconfig", "*.yaml"))
 	var names []string
 	for _, p := range all {
-		if !strings.HasSuffix(p, ".vpn.yaml") {
-			names = append(names, strings.TrimSuffix(filepath.Base(p), ".yaml"))
+		// A cluster name has no dot; NAME.vpn.yaml and NAME.as-ID.yaml are
+		// other ways into cluster NAME, not clusters.
+		if n := strings.TrimSuffix(filepath.Base(p), ".yaml"); !strings.Contains(n, ".") {
+			names = append(names, n)
 		}
 	}
 	return names

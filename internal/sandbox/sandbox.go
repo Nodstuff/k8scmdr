@@ -10,12 +10,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -144,6 +145,10 @@ func Deploy(ctx context.Context, e *Env, o Options) (*Result, error) {
 		}
 		s.Spec.Owner = prev.Sandbox.Spec.Owner
 	}
+	if prev.Sandbox != nil && prev.Sandbox.Spec.Project != s.Spec.Project {
+		return nil, fmt.Errorf("sandbox %s on %s runs project %q, not %q; give this one another name with --name, or delete that one first with `k8scmdr down %s`",
+			s.Name, c.Name, prev.Sandbox.Spec.Project, s.Spec.Project, s.Name)
+	}
 
 	d := project.NewData(s.Name, s.Spec.Owner, c.Name, e.Core.Domain())
 	d.Random = project.NewRandoms(prev.Randoms)
@@ -265,6 +270,12 @@ func Deploy(ctx context.Context, e *Env, o Options) (*Result, error) {
 	} else {
 		e.logf("  could not restart the ttl: %v\n", err)
 	}
+	// Every deploy pushes new tags, and the registry's volume is fixed.
+	if !maps.Equal(prev.Images, images) {
+		if err := pruneImages(ctx, e, prev.Images, images); err != nil {
+			e.logf("  could not delete the images this deploy replaced: %v\n", err)
+		}
+	}
 	res := &Result{Namespace: ns, Release: plan.Release, URLs: urls, Images: images, ExpiresAt: expires}
 	if slices.Contains(needs.Tenant.Providers, "dex") {
 		if email, pw, err := core.DexAdmin(ctx, e.Core); err == nil {
@@ -306,19 +317,56 @@ func buildImages(ctx context.Context, e *Env, o Options, s *v1alpha1.Sandbox, pr
 	if err != nil {
 		return nil, err
 	}
-	b := &build.Builder{Source: src, Repo: registry + "/" + s.Name, Log: e.Log, Tool: o.Builder}
+	log := &lockedWriter{w: e.Log}
+	logf := func(format string, a ...any) { fmt.Fprintf(log, format, a...) }
+	b := &build.Builder{Source: src, Repo: registry + "/" + s.Name, Log: log, Tool: o.Builder}
 	tag := build.Tag(ctx, src)
 	for _, img := range todo {
-		e.logf("→ building %s from %s (tag %s)\n", img.Name, src, tag)
-		start := time.Now()
-		got, err := b.Build(ctx, img, tag)
-		if err != nil {
+		if err := b.Prepare(ctx, img); err != nil {
 			return nil, err
 		}
-		e.logf("✓ pushed %s (%s)\n", got.Ref(), time.Since(start).Round(time.Second))
-		out[img.Name] = got
+	}
+	var mu sync.Mutex
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(maxBuilds)
+	for _, img := range todo {
+		g.Go(func() error {
+			logf("→ building %s from %s (tag %s)\n", img.Name, src, tag)
+			start := time.Now()
+			got, err := b.Build(gctx, img, tag)
+			if err != nil {
+				return err
+			}
+			logf("✓ pushed %s (%s)\n", got.Ref(), time.Since(start).Round(time.Second))
+			mu.Lock()
+			defer mu.Unlock()
+			out[img.Name] = got
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// maxBuilds is how many images build at once: they share this machine's
+// CPU and its uplink to the registry.
+const maxBuilds = 3
+
+// lockedWriter lets builds running at once share one log.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.w == nil {
+		return len(b), nil
+	}
+	return l.w.Write(b)
 }
 
 // merged fills a Sandbox's build entry from the Project's definition.
@@ -349,10 +397,7 @@ func sourceDir(s *v1alpha1.Sandbox, base string) (string, error) {
 	default:
 		return "", errors.New("images build from a local checkout: give --source DIR (or spec.source.path), or deploy with --no-build")
 	}
-	if !filepath.IsAbs(p) && base != "" {
-		p = filepath.Join(base, p)
-	}
-	return filepath.Abs(p)
+	return project.ResolvePath(p, base)
 }
 
 func ensureNamespace(ctx context.Context, e *Env, s *v1alpha1.Sandbox, p *project.Entry, expires time.Time) error {
@@ -633,8 +678,9 @@ func Down(ctx context.Context, e *Env, name string) error {
 	cur, err := e.Core.Kube.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
-		e.logf("→ namespace %s is already gone\n", ns)
-		cur = nil
+		// Without its namespace nothing proves a tenant or a labelled
+		// namespace of that name was this sandbox's, so nothing is touched.
+		return fmt.Errorf("no sandbox %s on %s (`k8scmdr ls` lists them); a core tenant of that name is removed with `k8scmdr tenant delete %s -c %s`", name, e.Core.Cluster.Name, name, e.Core.Cluster.Name)
 	case err != nil:
 		return err
 	case cur.Labels[LabelSandbox] != name:
@@ -651,8 +697,6 @@ func Down(ctx context.Context, e *Env, name string) error {
 			return err
 		}
 	}
-	// With no sandbox namespace there is no owner to check, so downOwned
-	// only reports what is labelled for it.
 	if err := downOwned(ctx, e, name, cur); err != nil {
 		return err
 	}

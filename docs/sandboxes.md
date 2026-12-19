@@ -12,8 +12,12 @@ k8scmdr                        # the TUI
 ```
 
 `-c CLUSTER` is needed only when this machine knows more than one cluster.
-`--name` sets the sandbox's name (default `<user>-<project>`). Without
-`--source`, nothing is built and the chart's own images run.
+`--name` sets the sandbox's name (default `<user>-<project>`, with `<user>`
+your name on the cluster, cut short when the name would pass 20
+characters). Older versions used your OS user name, cut at 20 characters:
+if you already have a sandbox of the same Project under that name and none
+under the new one, `up` without `--name` updates it and says so. `up`
+refuses a name already used by a sandbox of another Project. Without `--source`, nothing is built and the chart's own images run.
 
 ## What `up` does
 
@@ -31,7 +35,8 @@ k8scmdr                        # the TUI
    them to `registry.<cluster>.<zone>/<name>/<image>`, tagged with the
    commit (plus a timestamp when the tree is dirty). ko for `ko:` images;
    for Dockerfiles, Docker if its daemon answers, else Apple's `container`.
-   `prepare` commands run first, in the checkout.
+   Every image's `prepare` command runs first, one at a time, in the
+   checkout; then up to three images build at once.
 5. Renders and checks the chart as `render` does, against the cluster's API,
    before anything is applied.
 6. Creates the Project's `secrets`, then runs `helm upgrade --install`,
@@ -40,7 +45,11 @@ k8scmdr                        # the TUI
    does not use `--wait`, which runs post-install hooks only once the
    workloads are ready: a chart whose pods wait on a post-install migration
    would never come up. Namespaces the release made get `k8scmdr-sandbox`
-   too.
+   too. A release left half-applied by a deploy that was
+   killed is undone by the next deploy, once those 20 minutes have passed;
+   until then `up` says another operation is in progress. Once the sandbox
+   is ready, the images earlier deploys pushed that this one no longer runs
+   are deleted from the registry.
 
 What a deploy generates (`{{ random }}` values, image tags, the spec) is kept
 in the Secret `k8scmdr-sandbox` in the namespace, so running `up` or
@@ -95,7 +104,10 @@ it leaves the namespace and says why, and `status` shows the same list.
 - It was not created before the sandbox. Labelling an old namespace does
   not hand it to a sandbox.
 - The sandbox still exists. A namespace labelled for a sandbox that is gone
-  is never deleted. The reaper logs it, once, and `down NAME` reports it.
+  is never deleted, and the reaper logs it, once. `down` of a sandbox that
+  does not exist fails and deletes nothing, not even a core tenant of that
+  name: nothing proves the tenant was the sandbox's. `k8scmdr tenant delete`
+  removes one.
 
 Each delete also checks the namespace's UID, so one replaced since it was
 listed is left alone. A label is not proof of who made a namespace: someone
@@ -114,8 +126,14 @@ The reaper is one pod in `k8scmdr-system`. Every 30 seconds it deletes each
 sandbox whose time has passed, the same way `down` does: its HTTPRoutes, its
 release (with hooks, which also removes the cluster-scoped objects it made),
 its images in the registry, the namespaces it owns, its tenant, then its
-namespace and volumes. A namespace that only carries a sandbox's label never
-expires the sandbox; only `sbx-<name>` does.
+namespace and volumes. It reads each sandbox's expiry again just before
+deleting it, so one extended or redeployed during a sweep stays. A namespace
+that only carries a sandbox's label never expires the sandbox; only
+`sbx-<name>` does.
+
+`ls` and `status` show an expiry that has passed as `overdue`. A sandbox more
+than 30 minutes overdue means the reaper is down or failing to delete it, so
+both print a warning that points at the reaper's logs.
 
 The reaper is a small linux/arm64 binary (`cmd/k8scmdr-reaper`) carried
 inside k8scmdr. `cluster up` pushes it as a one-layer image to the cluster's

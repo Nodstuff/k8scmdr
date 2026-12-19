@@ -21,6 +21,9 @@ func TestLiveBuild(t *testing.T) {
 		{Name: "app", Ko: &v1alpha1.KoBuild{ImportPath: "./cmd/app"}},
 		{Name: "app-ui", Prepare: []string{"task", "ui:image:context"}, Context: "docker/app-ui"},
 	} {
+		if err := b.Prepare(context.Background(), img); err != nil {
+			t.Fatal(err)
+		}
 		got, err := b.Build(context.Background(), img, tag)
 		if err != nil {
 			t.Fatal(err)

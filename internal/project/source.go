@@ -67,7 +67,7 @@ func (f *Fetcher) Chart(ctx context.Context, ref v1alpha1.ChartRef, base string)
 	)
 	switch {
 	case src.Path != "":
-		root, err := resolvePath(src.Path, base)
+		root, err := ResolvePath(src.Path, base)
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +110,7 @@ func (f *Fetcher) Kustomization(ctx context.Context, name string, ref v1alpha1.K
 	out := &Chart{}
 	switch {
 	case src.Path != "":
-		root, err := resolvePath(src.Path, base)
+		root, err := ResolvePath(src.Path, base)
 		if err != nil {
 			return nil, err
 		}
@@ -149,7 +149,9 @@ func (f *Fetcher) Kustomization(ctx context.Context, name string, ref v1alpha1.K
 	return out, nil
 }
 
-func resolvePath(p, base string) (string, error) {
+// ResolvePath makes a local path from a spec absolute: ~ is the home
+// directory, and a relative path is relative to base when base is set.
+func ResolvePath(p, base string) (string, error) {
 	if strings.HasPrefix(p, "~") {
 		return expandHome(p)
 	}

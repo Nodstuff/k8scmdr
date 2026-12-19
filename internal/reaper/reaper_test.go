@@ -159,6 +159,35 @@ func TestSweepUninstallsThenDeletesOwnedNamespaces(t *testing.T) {
 	}
 }
 
+func TestSweepLeavesASandboxExtendedAfterItWasListed(t *testing.T) {
+	now := time.Now()
+	stale := ns("sbx-app", "app", now.Add(-time.Hour).UTC().Format(time.RFC3339))
+	extended := ns("sbx-app", "app", now.Add(time.Hour).UTC().Format(time.RFC3339))
+	k := fake.NewClientset(&extended)
+	// The list the sweep starts from was taken before the extend.
+	k.PrependReactor("list", "namespaces", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &corev1.NamespaceList{Items: []corev1.Namespace{stale}}, nil
+	})
+	log := &bytes.Buffer{}
+	e := &sandbox.Env{
+		Core: &core.Env{Cluster: &v1alpha1.Cluster{}, Kube: k, Log: log}, Log: log,
+		Uninstall: func(context.Context, string, string) error {
+			t.Error("the release of an extended sandbox was uninstalled")
+			return nil
+		},
+	}
+	reported = ""
+	if err := Sweep(context.Background(), e, now); err != nil {
+		t.Fatalf("%v\n%s", err, log)
+	}
+	if _, err := k.CoreV1().Namespaces().Get(context.Background(), "sbx-app", metav1.GetOptions{}); err != nil {
+		t.Errorf("the extended sandbox's namespace is gone: %v\n%s", err, log)
+	}
+	if !strings.Contains(log.String(), "was extended or redeployed; leaving it") {
+		t.Errorf("not logged:\n%s", log)
+	}
+}
+
 func TestSyncClientCALogsALastingErrorOnce(t *testing.T) {
 	ctx := context.Background()
 	k := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platform.Namespace}})
