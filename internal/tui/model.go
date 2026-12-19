@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"charm.land/bubbles/v2/help"
@@ -58,6 +59,9 @@ type Model struct {
 	rows        []SandboxRow
 	rowsErr     error
 	loaded      bool
+	// rowsLoading is set while the list loads. Every copy of the Model
+	// shares it, so a slow cluster does not pile loads up behind each other.
+	rowsLoading *atomic.Bool
 	cursor      int
 	details     map[string]*detailState
 
@@ -72,7 +76,7 @@ type Model struct {
 
 // New returns the TUI's model.
 func New(version string, be Backend) Model {
-	m := Model{be: be, version: version, details: map[string]*detailState{}}
+	m := Model{be: be, version: version, details: map[string]*detailState{}, rowsLoading: new(atomic.Bool)}
 	m.setTheme(true)
 	m.spin = spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(m.th.warnText))
 	return m
@@ -145,8 +149,9 @@ func (m Model) loadClusters() tea.Cmd {
 	}
 }
 
+// loadRows fetches the list unless a load is already running.
 func (m Model) loadRows() tea.Cmd {
-	if m.be.Sandboxes == nil {
+	if m.be.Sandboxes == nil || !m.rowsLoading.CompareAndSwap(false, true) {
 		return nil
 	}
 	f := m.be.Sandboxes
@@ -243,6 +248,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clusters, m.clustersErr = msg.rows, msg.err
 		return m, nil
 	case rowsMsg:
+		m.rowsLoading.Store(false)
 		m.loaded = true
 		m.rows, m.rowsErr = msg.rows, msg.err
 		if m.cursor >= len(m.rows) {

@@ -216,5 +216,13 @@ func containerPort(pod *corev1.Pod, target intstr.IntOrString, svcPort int32) (i
 
 // RESTConfig loads a kubeconfig file.
 func RESTConfig(kubeconfig string) (*rest.Config, error) {
-	return clientcmd.BuildConfigFromFlags("", kubeconfig)
+	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	if err != nil {
+		return nil, err
+	}
+	// client-go's default of 5 requests a second (burst 10) queues the
+	// TUI's refresh and a deploy's waits behind each other; kubectl allows
+	// as much as this.
+	cfg.QPS, cfg.Burst = 50, 100
+	return cfg, nil
 }

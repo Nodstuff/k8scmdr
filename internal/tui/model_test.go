@@ -285,6 +285,21 @@ func TestYoursComesFromTheClusterNotTheOSUser(t *testing.T) {
 	}
 }
 
+func TestListLoadsDoNotOverlap(t *testing.T) {
+	m := start(t, fakeBackend()).(Model)
+	first := m.loadRows()
+	if first == nil {
+		t.Fatal("no load once the last one finished")
+	}
+	if m.loadRows() != nil {
+		t.Fatal("a second load started while the first still runs")
+	}
+	mm, _ := m.Update(first())
+	if mm.(Model).loadRows() == nil {
+		t.Fatal("no load after the first finished")
+	}
+}
+
 func TestUntilSaysOverdue(t *testing.T) {
 	if got := until(time.Now().Add(-3 * time.Hour)); got != "overdue 3h" {
 		t.Errorf("until 3h ago = %q, want overdue 3h", got)
