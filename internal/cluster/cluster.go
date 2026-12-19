@@ -714,8 +714,15 @@ func (m *Manager) Kubeconfig(ctx context.Context, name string) (string, error) {
 }
 
 // kubeconfigFor writes c's kubeconfig from its record if this machine has
-// none, and returns its path.
+// none, and returns its path. A record that says the public endpoint is
+// closed sets this machine's marker even when the file exists, so that,
+// with the tunnel down, k8scmdr says so rather than time out on it.
 func (m *Manager) kubeconfigFor(c *v1alpha1.Cluster) (string, error) {
+	if c.Annotations[AnnotationPublicAPI] == "closed" {
+		if err := m.kubeconfigs().SetPublicClosed(c.Name, true); err != nil {
+			return "", err
+		}
+	}
 	path := m.KubeconfigPath(c.Name)
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
@@ -723,27 +730,14 @@ func (m *Manager) kubeconfigFor(c *v1alpha1.Cluster) (string, error) {
 	if c.Status.APIServer == "" || c.Status.CertificateAuthority == "" {
 		return "", fmt.Errorf("cluster %s's record has no API address or CA yet; run `k8scmdr cluster up` for it once more", c.Name)
 	}
-	// So that, with the tunnel down, k8scmdr says so rather than time out
-	// on the closed public endpoint.
-	if c.Annotations[AnnotationPublicAPI] == "closed" {
-		if err := m.kubeconfigs().SetPublicClosed(c.Name, true); err != nil {
-			return "", err
-		}
-	}
 	return m.writeKubeconfig(c, AWSName(c.Name), c.Status.APIServer, c.Status.CertificateAuthority)
 }
 
 // reachRecorded is the kubeconfig that reaches c from here, written from
-// its record if this machine has none. A record that says the public
-// endpoint is closed counts as much as this machine's marker.
+// its record if this machine has none.
 func (m *Manager) reachRecorded(c *v1alpha1.Cluster) (string, error) {
 	if _, err := m.kubeconfigFor(c); err != nil {
 		return "", err
-	}
-	if c.Annotations[AnnotationPublicAPI] == "closed" {
-		if err := m.kubeconfigs().SetPublicClosed(c.Name, true); err != nil {
-			return "", err
-		}
 	}
 	return m.reach(c.Name)
 }

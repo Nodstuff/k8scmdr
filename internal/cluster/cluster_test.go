@@ -611,34 +611,39 @@ func (d *dnsPlatform) RemovePublicRecords(_ context.Context, c *v1alpha1.Cluster
 }
 
 // With the record saying the endpoint is closed and no tunnel here, down
-// refuses; forced, it destroys without the teardown, and still removes the
-// public DNS records.
+// refuses, whether or not this machine has a kubeconfig for the cluster;
+// forced, it destroys without the teardown, and still removes the public
+// DNS records.
 func TestDownWithTheEndpointClosedByTheRecord(t *testing.T) {
-	ctx := context.Background()
-	m, run, store := newManager(t, "203.0.113.7")
-	p := &dnsPlatform{}
-	m.Platform = p
-	if _, err := m.Up(ctx, eksCluster()); err != nil {
-		t.Fatal(err)
-	}
-	rec, _ := store.Get(ctx, "dev")
-	rec.Annotations[AnnotationPublicAPI] = "closed"
-	rec.Status.PublicRecords = []string{"shop.dev.sbx.example.com"}
-	if err := store.Put(ctx, rec); err != nil {
-		t.Fatal(err)
-	}
-	m.KubeconfigDir = t.TempDir() // another machine, with no tunnel
-	if err := m.Down(ctx, "dev", false); err == nil || !strings.Contains(err.Error(), "public API endpoint is closed") {
-		t.Fatalf("err = %v", err)
-	}
-	if len(run.destroyed) != 0 {
-		t.Fatal("destroyed without --force")
-	}
-	if err := m.Down(ctx, "dev", true); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(p.calls, ",") != "install:dev.yaml" || !slices.Equal(p.removed, []string{"shop.dev.sbx.example.com"}) || len(run.destroyed) != 1 {
-		t.Fatalf("calls = %v, DNS removed = %v, destroys = %d", p.calls, p.removed, len(run.destroyed))
+	for _, otherMachine := range []bool{true, false} {
+		ctx := context.Background()
+		m, run, store := newManager(t, "203.0.113.7")
+		p := &dnsPlatform{}
+		m.Platform = p
+		if _, err := m.Up(ctx, eksCluster()); err != nil {
+			t.Fatal(err)
+		}
+		rec, _ := store.Get(ctx, "dev")
+		rec.Annotations[AnnotationPublicAPI] = "closed"
+		rec.Status.PublicRecords = []string{"shop.dev.sbx.example.com"}
+		if err := store.Put(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+		if otherMachine {
+			m.KubeconfigDir = t.TempDir()
+		}
+		if err := m.Down(ctx, "dev", false); err == nil || !strings.Contains(err.Error(), "public API endpoint is closed") {
+			t.Fatalf("other machine %v: err = %v", otherMachine, err)
+		}
+		if len(run.destroyed) != 0 {
+			t.Fatal("destroyed without --force")
+		}
+		if err := m.Down(ctx, "dev", true); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(p.calls, ",") != "install:dev.yaml" || !slices.Equal(p.removed, []string{"shop.dev.sbx.example.com"}) || len(run.destroyed) != 1 {
+			t.Fatalf("calls = %v, DNS removed = %v, destroys = %d", p.calls, p.removed, len(run.destroyed))
+		}
 	}
 }
 
