@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/user"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
@@ -382,22 +384,34 @@ func startTunnel(w io.Writer, name string, within time.Duration) error {
 
 // ensureResolver sends lookups under domain, and only those, to the tunnel's
 // DNS server, through /etc/resolver. It needs root once per cluster.
+//
+// domain comes from the cluster's record in the state bucket and becomes a
+// root-owned path, so it must be a DNS name and no shell sees it.
 func ensureResolver(w io.Writer, domain, server string) error {
+	if errs := validation.IsDNS1123Subdomain(domain); len(errs) > 0 {
+		return fmt.Errorf("the cluster's domain %q is not a DNS name (%s); check spec.dns.zone in its record", domain, strings.Join(errs, "; "))
+	}
+	ip, err := netip.ParseAddr(server)
+	if err != nil {
+		return fmt.Errorf("the tunnel's DNS server %q: %w", server, err)
+	}
 	if runtime.GOOS != "darwin" {
-		fmt.Fprintf(w, "→ point %s at DNS server %s (for example with systemd-resolved)\n", domain, server)
+		fmt.Fprintf(w, "→ point %s at DNS server %s (for example with systemd-resolved)\n", domain, ip)
 		return nil
 	}
 	path := "/etc/resolver/" + domain
-	want := "nameserver " + server + "\n"
+	want := "nameserver " + ip.String() + "\n"
 	if b, err := os.ReadFile(path); err == nil && string(b) == want {
 		fmt.Fprintf(w, "✓ %s already sends %s to the tunnel\n", path, domain)
 		return nil
 	}
 	fmt.Fprintf(w, "→ writing %s so only %s goes to the tunnel's DNS (sudo asks for your password once)\n", path, domain)
-	c := exec.Command("sudo", "sh", "-c", fmt.Sprintf("mkdir -p /etc/resolver && printf 'nameserver %%s\\n' %q > %q", server, path))
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("writing %s: %w (or run with --no-dns and add it yourself)", path, err)
+	for _, args := range [][]string{{"mkdir", "-p", "/etc/resolver"}, {"tee", path}} {
+		c := exec.Command("sudo", args...)
+		c.Stdin, c.Stdout, c.Stderr = strings.NewReader(want), io.Discard, os.Stderr
+		if err := c.Run(); err != nil {
+			return fmt.Errorf("writing %s: %w (or run with --no-dns and add it yourself)", path, err)
+		}
 	}
 	return nil
 }
