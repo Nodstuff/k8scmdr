@@ -11,7 +11,15 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
+	"github.com/Nodstuff/k8scmdr/internal/core"
+	"github.com/Nodstuff/k8scmdr/internal/project"
+	"github.com/Nodstuff/k8scmdr/internal/sandbox"
 )
 
 func TestClusterNamesSkipsOtherKubeconfigsOfACluster(t *testing.T) {
@@ -88,6 +96,33 @@ func TestDefaultSandboxName(t *testing.T) {
 	c := defaultSandboxName("bob", "payments-reconciler")
 	if a == b || a == c || len(a) > 20 || !strings.HasPrefix(a, "payments-recon") {
 		t.Errorf("long Project names: %q, %q, %q; want distinct names of at most 20 characters", a, b, c)
+	}
+}
+
+func TestDefaultNameKeepsYourSandboxFromAnOlderVersion(t *testing.T) {
+	record := func(name, proj, owner string) *corev1.Secret {
+		return &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: sandbox.RecordName, Namespace: project.Namespace(name)},
+			Data:       map[string][]byte{"sandbox.yaml": []byte("spec:\n  project: " + proj + "\n  owner: " + owner + "\n")},
+		}
+	}
+	// The cluster calls you asmith; the OS calls you alice.
+	for _, tc := range []struct {
+		desc string
+		objs []runtime.Object
+		want string
+	}{
+		{"nothing yet", nil, "asmith-myapp"},
+		{"yours under the old name", []runtime.Object{record("alice-myapp", "myapp", "asmith")}, "alice-myapp"},
+		{"another Project under the old name", []runtime.Object{record("alice-myapp", "other", "asmith")}, "asmith-myapp"},
+		{"someone else's under the old name", []runtime.Object{record("alice-myapp", "myapp", "bob")}, "asmith-myapp"},
+		{"both names", []runtime.Object{record("alice-myapp", "myapp", "asmith"), record("asmith-myapp", "myapp", "asmith")}, "asmith-myapp"},
+	} {
+		e := &sandbox.Env{Core: &core.Env{Kube: fake.NewSimpleClientset(tc.objs...)}, Log: io.Discard}
+		got, err := defaultNameOn(context.Background(), e, "asmith", "alice", "myapp")
+		if err != nil || got != tc.want {
+			t.Errorf("%s: name = %q, %v; want %q", tc.desc, got, err, tc.want)
+		}
 	}
 }
 

@@ -184,7 +184,9 @@ func upWith(ctx context.Context, e *sandbox.Env, o upOpts, s *v1alpha1.Sandbox, 
 			if err != nil {
 				return nil, nil, err
 			}
-			o.name = defaultSandboxName(me, o.project)
+			if o.name, err = defaultNameOn(ctx, e, me, currentUser(), o.project); err != nil {
+				return nil, nil, err
+			}
 		}
 		if o.source != "" {
 			abs, err := filepath.Abs(expandTilde(o.source))
@@ -307,6 +309,46 @@ func defaultSandboxName(user, proj string) string {
 			h.Write([]byte(n))
 			n = strings.TrimRight(proj[:14], "-") + fmt.Sprintf("-%05x", h.Sum32()&0xfffff)
 		}
+	}
+	if core.ValidateName(n) != nil {
+		return proj
+	}
+	return n
+}
+
+// defaultNameOn is the name `up` gives a sandbox without --name. Default
+// names once came from the OS user name cut at 20 characters; a sandbox of
+// yours for the same Project still under that name is the one updated, so
+// upgrading k8scmdr does not leave it running beside a new one.
+func defaultNameOn(ctx context.Context, e *sandbox.Env, me, osUser, proj string) (string, error) {
+	n := defaultSandboxName(me, proj)
+	old := oldDefaultSandboxName(osUser, proj)
+	if _, err := sandbox.Get(ctx, e, n); !apierrors.IsNotFound(err) {
+		return n, err
+	}
+	r, err := sandbox.Get(ctx, e, old)
+	if apierrors.IsNotFound(err) {
+		return n, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("checking for your sandbox %s from an older k8scmdr: %w; give --name to skip the check", old, err)
+	}
+	if r.Sandbox.Spec.Project != proj || r.Sandbox.Spec.Owner != me {
+		return n, nil
+	}
+	fmt.Fprintf(e.Log, "→ updating your sandbox %s, named as older k8scmdr versions did; --name %s starts one under the new default name\n", old, n)
+	return old, nil
+}
+
+// oldDefaultSandboxName is the default name before it came from the
+// cluster's name for you.
+func oldDefaultSandboxName(osUser, proj string) string {
+	if osUser == "" {
+		osUser = "me"
+	}
+	n := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(osUser), "-")+"-"+proj, "-")
+	if len(n) > 20 {
+		n = strings.TrimRight(n[:20], "-")
 	}
 	if core.ValidateName(n) != nil {
 		return proj
