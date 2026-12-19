@@ -116,8 +116,12 @@ expires the sandbox; only `sbx-<name>` does.
 The reaper is a small linux/arm64 binary (`cmd/k8scmdr-reaper`) carried
 inside k8scmdr. `cluster up` pushes it as a one-layer image to the cluster's
 own registry, so it needs no public registry and always matches the k8scmdr
-that installed it. Its ClusterRole may read and delete anything, and write
-only namespaces, Secrets and pods.
+that installed it. The pod names the image by digest, so pushing over its
+tag changes nothing. It restarts only when the reaper or the Cluster's spec
+changes. Its ClusterRole may read and delete anything, because a release may
+hold any kind; it writes only the gateway's client-CA ConfigMap in
+`k8scmdr-system` and, in `k8scmdr-core`, the NATS account list and the NATS
+pods it nudges to reload it.
 
 ## The TUI
 

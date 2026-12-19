@@ -2,3 +2,6 @@
 image: ""
 configMap: ""
 clusterYAML: ""
+# core: the core's namespace and NATS account Secret, when the cluster runs
+# a core.
+core: {}
