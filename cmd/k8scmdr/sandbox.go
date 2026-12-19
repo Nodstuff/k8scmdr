@@ -133,6 +133,12 @@ func runUp(ctx context.Context, stdout, stderr io.Writer, o upOpts) error {
 	var s *v1alpha1.Sandbox
 	dir := ""
 	if o.file != "" {
+		if err := projectOnlyFlags(o.renderOpts); err != nil {
+			return err
+		}
+		if o.name != "" {
+			return errors.New("--name goes with --project; a Sandbox file names the sandbox in metadata.name")
+		}
 		var err error
 		if s, err = readSandbox(o.file); err != nil {
 			return err

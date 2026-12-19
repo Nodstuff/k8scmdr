@@ -50,3 +50,19 @@ func TestRenderWithoutSourceKeepsTheChartsImages(t *testing.T) {
 		}
 	}
 }
+
+func TestUpFromAFileRefusesTheFlagsItWouldIgnore(t *testing.T) {
+	for _, o := range []upOpts{
+		{renderOpts: renderOpts{source: "."}},
+		{renderOpts: renderOpts{addons: []string{"ui"}}},
+		{renderOpts: renderOpts{allAddons: true}},
+		{renderOpts: renderOpts{core: []string{"postgres=own"}}},
+		{renderOpts: renderOpts{name: "other"}},
+	} {
+		o.file = "does-not-matter.yaml"
+		err := runUp(context.Background(), io.Discard, io.Discard, o)
+		if err == nil || !strings.Contains(err.Error(), "go") || !strings.Contains(err.Error(), "--project") {
+			t.Errorf("%+v: err = %v, want a refusal that points at --project", o.renderOpts, err)
+		}
+	}
+}

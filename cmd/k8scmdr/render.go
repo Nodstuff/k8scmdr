@@ -163,8 +163,8 @@ func runRender(ctx context.Context, stdout, stderr io.Writer, o renderOpts) erro
 	}
 	in := project.Input{}
 	if o.file != "" {
-		if len(o.addons) > 0 || o.allAddons || len(o.core) > 0 || o.source != "" {
-			return errors.New("--addon, --all-addons, --core and --source go with --project; a Sandbox file says these itself")
+		if err := projectOnlyFlags(o); err != nil {
+			return err
 		}
 		s, err := readSandbox(o.file)
 		if err != nil {
@@ -259,6 +259,15 @@ func runRender(ctx context.Context, stdout, stderr io.Writer, o renderOpts) erro
 		} else {
 			fmt.Fprintln(stdout, "✓ runs in a namespace: no cluster-scoped kinds, CRDs or other namespaces")
 		}
+	}
+	return nil
+}
+
+// projectOnlyFlags refuses the flags that describe a sandbox with
+// --project, which a Sandbox file would silently override.
+func projectOnlyFlags(o renderOpts) error {
+	if len(o.addons) > 0 || o.allAddons || len(o.core) > 0 || o.source != "" {
+		return errors.New("--addon, --all-addons, --core and --source go with --project; a Sandbox file says these itself")
 	}
 	return nil
 }
