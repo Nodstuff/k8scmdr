@@ -8,8 +8,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to a PR supersedes its run; every main commit keeps its own,
-# so a tag never points at a commit whose CI was cancelled.
+# A newer push to a PR cancels its running CI. On main a run in progress
+# finishes, but GitHub keeps only the newest waiting run: a main commit whose
+# run is still waiting when another is pushed gets no CI, so check a commit's
+# run before tagging it.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
