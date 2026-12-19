@@ -58,6 +58,7 @@ func TestACMERoleIsScopedToTheCluster(t *testing.T) {
 	for _, want := range []string{
 		`name               = "${local.aws_name}-acme"`,
 		`values   = ["system:serviceaccount:k8scmdr-system:k8scmdr-acme"]`,
+		`variable = "${module.eks.oidc_provider}:aud"`,
 		`variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"`,
 		`values   = ["_acme-challenge.${lower(trimsuffix(var.domain, "."))}"]`,
 		`values   = ["TXT"]`,

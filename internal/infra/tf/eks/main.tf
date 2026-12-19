@@ -210,8 +210,11 @@ data "aws_iam_policy_document" "acme_trust" {
       variable = "${module.eks.oidc_provider}:sub"
       values   = ["system:serviceaccount:k8scmdr-system:k8scmdr-acme"]
     }
-    # No aud condition: cert-manager's token also carries the Issuer's own
-    # audience. STS checks sts.amazonaws.com against the provider's client IDs.
+    condition {
+      test     = "StringEquals"
+      variable = "${module.eks.oidc_provider}:aud"
+      values   = ["sts.amazonaws.com"]
+    }
   }
 }
 
