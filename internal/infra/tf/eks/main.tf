@@ -3,6 +3,10 @@ locals {
   # someone else made in the same account (IAM roles, log groups, the VPC).
   aws_name = "k8scmdr-${var.name}"
 
+  # AWS's cap on an IAM role's name prefix. A longer one becomes an exact name;
+  # shorter ones stay prefixes, because changing a role's name replaces it.
+  max_name_prefix = 38
+
   # var.tags comes from k8scmdr (config defaults + spec.aws.tags, resolved);
   # the k8scmdr.dev/* keys always win.
   tags = merge(var.tags, {
@@ -187,6 +191,7 @@ module "cert_manager_pod_identity" {
   count   = var.hosted_zone_id == "" ? 0 : 1
 
   name                          = "${local.aws_name}-cert-manager"
+  use_name_prefix               = length("${local.aws_name}-cert-manager-") <= local.max_name_prefix
   attach_cert_manager_policy    = true
   cert_manager_hosted_zone_arns = ["arn:aws:route53:::hostedzone/${var.hosted_zone_id}"]
 
@@ -258,7 +263,8 @@ module "external_secrets_pod_identity" {
   version = "~> 2.0"
   count   = var.external_secrets ? 1 : 0
 
-  name = "${local.aws_name}-external-secrets"
+  name            = "${local.aws_name}-external-secrets"
+  use_name_prefix = length("${local.aws_name}-external-secrets-") <= local.max_name_prefix
 
   # The module builds a policy from policy_statements but attaches it only
   # with this set; without it the role can read nothing.
