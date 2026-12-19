@@ -352,7 +352,8 @@ k8scmdr logs alice-myapp api -f   # only pods named api*, and follow
 Lists the sandboxes on every cluster this machine has a kubeconfig for, or
 on one with -c, and notes on stderr the clusters it leaves out or that are
 not Ready. EXPIRES is when the cluster's reaper deletes the sandbox;
-deploying again or `k8scmdr extend` moves it. PROBLEM is the first thing
+deploying again or `k8scmdr extend` moves it. A sandbox well overdue gets
+a warning: the reaper is down or failing. PROBLEM is the first thing
 stopping it from being ready. You see your own sandboxes; cluster admins
 see everyone's.
 

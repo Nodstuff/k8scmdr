@@ -285,6 +285,15 @@ func TestYoursComesFromTheClusterNotTheOSUser(t *testing.T) {
 	}
 }
 
+func TestUntilSaysOverdue(t *testing.T) {
+	if got := until(time.Now().Add(-3 * time.Hour)); got != "overdue 3h" {
+		t.Errorf("until 3h ago = %q, want overdue 3h", got)
+	}
+	if got := until(time.Now().Add(90 * time.Minute)); got != "in 1h30m" {
+		t.Errorf("until in 90m = %q", got)
+	}
+}
+
 func TestLogsColourAndFilterByPod(t *testing.T) {
 	be := fakeBackend()
 	be.Logs = func(ctx context.Context, _, _ string, w io.Writer) error {

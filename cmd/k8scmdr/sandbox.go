@@ -19,6 +19,7 @@ import (
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 	"github.com/Nodstuff/k8scmdr/internal/config"
 	"github.com/Nodstuff/k8scmdr/internal/core"
+	"github.com/Nodstuff/k8scmdr/internal/platform"
 	"github.com/Nodstuff/k8scmdr/internal/project"
 	"github.com/Nodstuff/k8scmdr/internal/sandbox"
 )
@@ -250,6 +251,26 @@ func ago(t time.Time) string {
 	return strings.TrimSuffix(d.String(), "0s") + " ago"
 }
 
+// expiry says when a sandbox expiring at t goes: "in 3h0m", or "overdue
+// 12m" once that has passed.
+func expiry(t time.Time) string {
+	if d := time.Since(t).Round(time.Minute); d > 0 {
+		return "overdue " + strings.TrimSuffix(d.String(), "0s")
+	}
+	return "in " + until(t)
+}
+
+// reaperLate is how far past its expiry a sandbox must be before `ls` and
+// `status` say the reaper may be broken. The reaper sweeps every 30s, but
+// each teardown may take up to 10 minutes and it takes them one at a time.
+const reaperLate = 30 * time.Minute
+
+// overdueHint warns of sandboxes the reaper should have deleted by now.
+func overdueHint(cluster string, names []string) string {
+	return fmt.Sprintf("warning: more than %s past expiry on %s: %s. The cluster's reaper may be down or failing to delete them; `kubectl -n %s logs deploy/k8scmdr-reaper` says which",
+		strings.TrimSuffix(reaperLate.String(), "0s"), cluster, strings.Join(names, ", "), platform.Namespace)
+}
+
 // until says how long until t, to the minute.
 func until(t time.Time) string {
 	d := time.Until(t).Round(time.Minute)
@@ -371,7 +392,8 @@ func newLs() *cobra.Command {
 		Long: "Lists the sandboxes on every cluster this machine has a kubeconfig for, or\n" +
 			"on one with -c, and notes on stderr the clusters it leaves out or that are\n" +
 			"not Ready. EXPIRES is when the cluster's reaper deletes the sandbox;\n" +
-			"deploying again or `k8scmdr extend` moves it. PROBLEM is the first thing\n" +
+			"deploying again or `k8scmdr extend` moves it. A sandbox well overdue gets\n" +
+			"a warning: the reaper is down or failing. PROBLEM is the first thing\n" +
 			"stopping it from being ready. You see your own sandboxes; cluster admins\n" +
 			"see everyone's.",
 		Example: "  k8scmdr ls\n" +
@@ -385,7 +407,7 @@ func newLs() *cobra.Command {
 			}
 			t := newTable(cmd.OutOrStdout())
 			fmt.Fprintln(t, "CLUSTER\tNAME\tPROJECT\tOWNER\tPHASE\tPODS\tDEPLOYED\tEXPIRES\tPROBLEM")
-			var failed []string
+			var failed, notes []string
 			for _, name := range names {
 				rows, err := listOn(ctx, name)
 				if err != nil {
@@ -393,19 +415,29 @@ func newLs() *cobra.Command {
 					failed = append(failed, name)
 					continue
 				}
+				var late []string
 				for _, r := range rows {
 					dep, exp := "-", "never"
 					if !r.DeployedAt.IsZero() {
 						dep = ago(r.DeployedAt)
 					}
 					if !r.ExpiresAt.IsZero() {
-						exp = "in " + until(r.ExpiresAt)
+						exp = expiry(r.ExpiresAt)
+						if time.Since(r.ExpiresAt) > reaperLate {
+							late = append(late, r.Name)
+						}
 					}
 					fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\n", name, r.Name, orDash(r.Project), orDash(r.Owner), r.Phase(), r.Ready, r.Total, dep, exp, orDash(r.Problem))
+				}
+				if len(late) > 0 {
+					notes = append(notes, overdueHint(name, late))
 				}
 			}
 			if err := t.Flush(); err != nil {
 				return err
+			}
+			for _, n := range notes {
+				fmt.Fprintln(cmd.ErrOrStderr(), n)
 			}
 			if len(failed) > 0 {
 				return fmt.Errorf("could not list %s", strings.Join(failed, ", "))
@@ -571,7 +603,10 @@ func writeStatus(ctx context.Context, e *sandbox.Env, name string, w io.Writer) 
 		if at.IsZero() {
 			fmt.Fprintln(w, "Expires: never")
 		} else {
-			fmt.Fprintf(w, "Expires: in %s, at %s (`k8scmdr extend %s` keeps it longer)\n", until(at), at.Local().Format("Mon 2 Jan 15:04"), name)
+			fmt.Fprintf(w, "Expires: %s, at %s (`k8scmdr extend %s` keeps it longer)\n", expiry(at), at.Local().Format("Mon 2 Jan 15:04"), name)
+			if time.Since(at) > reaperLate {
+				fmt.Fprintln(w, overdueHint(e.Core.Cluster.Name, []string{name}))
+			}
 		}
 	}
 	fmt.Fprintln(w)

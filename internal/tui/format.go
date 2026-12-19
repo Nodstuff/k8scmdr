@@ -28,7 +28,10 @@ func until(t time.Time) string {
 		return "never"
 	}
 	d := time.Until(t).Round(time.Minute)
-	if d <= 0 {
+	switch {
+	case d < 0:
+		return "overdue " + short(-d)
+	case d == 0:
 		return "now"
 	}
 	return "in " + short(d)

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 )
@@ -99,5 +100,20 @@ func TestLsNotesClustersItLeavesOutOrThatAreNotReady(t *testing.T) {
 	notes := lsNotes([]*v1alpha1.Cluster{rec("dev", "Ready"), rec("stage", "Degraded"), rec("prod", "Ready")}, []string{"dev", "stage"})
 	if len(notes) != 2 || !strings.HasPrefix(notes[0], "stage is Degraded") || !strings.HasPrefix(notes[1], "prod is not on this machine") || !strings.Contains(notes[1], "vpn join prod --config") {
 		t.Fatalf("notes = %q", notes)
+	}
+}
+
+func TestExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		in   time.Duration
+		want string
+	}{
+		{3 * time.Hour, "in 3h0m"},
+		{-12 * time.Minute, "overdue 12m"},
+		{-26 * time.Hour, "overdue 26h0m"},
+	} {
+		if got := expiry(time.Now().Add(tc.in)); got != tc.want {
+			t.Errorf("expiry(now%+v) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

@@ -117,6 +117,10 @@ its images in the registry, the namespaces it owns, its tenant, then its
 namespace and volumes. A namespace that only carries a sandbox's label never
 expires the sandbox; only `sbx-<name>` does.
 
+`ls` and `status` show an expiry that has passed as `overdue`. A sandbox more
+than 30 minutes overdue means the reaper is down or failing to delete it, so
+both print a warning that points at the reaper's logs.
+
 The reaper is a small linux/arm64 binary (`cmd/k8scmdr-reaper`) carried
 inside k8scmdr. `cluster up` pushes it as a one-layer image to the cluster's
 own registry, so it needs no public registry and always matches the k8scmdr
