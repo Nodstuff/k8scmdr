@@ -308,6 +308,8 @@ on: pull_request
 jobs:
   sandbox:
     runs-on: ubuntu-24.04-arm          # images are linux/arm64
+    # One deploy of a PR's sandbox at a time; a cancelled one leaves its release half-applied.
+    concurrency: { group: "sandbox-${{ github.event.number }}", cancel-in-progress: false }
     permissions: { id-token: write, contents: read }
     env:
       K8SCMDR_STATE_BUCKET: my-k8scmdr-state
