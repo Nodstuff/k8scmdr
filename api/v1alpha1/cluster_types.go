@@ -442,6 +442,13 @@ type GatewaySpec struct {
 	// +optional
 	ClientCertificates *ClientCertificates `json:"clientCertificates,omitempty"`
 
+	// BackendClientCertificate makes the Gateways present a client
+	// certificate to every backend they reach over TLS, so a backend can
+	// refuse callers that are not the gateway. Backends that ask for none
+	// ignore it. Portus only. Off when absent.
+	// +optional
+	BackendClientCertificate *BackendClientCertificate `json:"backendClientCertificate,omitempty"`
+
 	// Public serves chosen hostnames to the internet, without the VPN. They
 	// get a second Gateway, "public" in k8scmdr-system, behind its own
 	// internet-facing load balancer, and public DNS records. Only HTTPRoutes
@@ -497,6 +504,13 @@ type ClientCertificates struct {
 	// +kubebuilder:validation:MinItems=1
 	TrustBundles []string `json:"trustBundles"`
 }
+
+// BackendClientCertificate is the certificate the Gateways present to
+// backends. Set it, even to {}, to turn it on. cert-manager issues it from a
+// CA of the cluster's own and renews it daily; its only name is the URI
+// spiffe://<cluster>/k8scmdr-system/gateway. `cluster up` publishes the CA in
+// the ClusterTrustBundle k8scmdr-gateway-client-ca, for backends to trust.
+type BackendClientCertificate struct{}
 
 // PortusSpec configures the Portus gateway.
 type PortusSpec struct {

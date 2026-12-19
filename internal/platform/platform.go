@@ -444,6 +444,9 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 		if err := shareLedgerSecrets(ctx, k, ai, f.log()); err != nil {
 			return fmt.Errorf("the ledger's Secrets: %w", err)
 		}
+		if err := publishGatewayClientCA(ctx, k, o.Gateway.BackendClientCert, 2*time.Minute); err != nil {
+			return fmt.Errorf("spec.gateway.backendClientCertificate: %w", err)
+		}
 	}
 	if !gatewayOnly {
 		// After the platform chart, which no longer renders the stores.

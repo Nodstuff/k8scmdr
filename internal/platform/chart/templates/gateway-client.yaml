@@ -1,0 +1,62 @@
+{{- if and .Values.gateway.backendClientCertificate (eq .Values.gateway.implementation "portus") }}
+# spec.gateway.backendClientCertificate: a CA of the cluster's own signs the
+# certificate the Gateways present to TLS backends. k8scmdr publishes the
+# CA in the ClusterTrustBundle k8scmdr-gateway-client-ca.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: gateway-client-ca-root
+  namespace: {{ .Release.Namespace }}
+spec:
+  selfSigned: {}
+---
+# The key never changes, so a renewed CA still verifies what backends were
+# told to trust; renewal starts two thirds of the way through ten years.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: gateway-client-ca
+  namespace: {{ .Release.Namespace }}
+spec:
+  isCA: true
+  commonName: {{ printf "k8scmdr %s gateway client CA" .Values.cluster | quote }}
+  secretName: gateway-client-ca
+  duration: 87600h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    kind: Issuer
+    name: gateway-client-ca-root
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: gateway-client-ca
+  namespace: {{ .Release.Namespace }}
+spec:
+  ca:
+    secretName: gateway-client-ca
+---
+# Renewed daily with a new key, so a leaked one is good for a day at most.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: gateway-client
+  namespace: {{ .Release.Namespace }}
+spec:
+  secretName: gateway-client-tls
+  duration: 24h
+  renewBefore: 8h
+  uris:
+    - {{ printf "spiffe://%s/%s/gateway" .Values.cluster .Release.Namespace | quote }}
+  usages: [client auth, digital signature]
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    kind: Issuer
+    name: gateway-client-ca
+{{- end }}

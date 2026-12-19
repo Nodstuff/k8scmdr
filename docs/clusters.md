@@ -431,6 +431,34 @@ spec:
 - **It needs Portus and HTTPS** (`spec.dns`). Removing it turns it off on
   the next `cluster up` and deletes the copy.
 
+### The gateway's own certificate, for backends
+
+A backend served through the gateway can make sure the gateway is its
+caller: the Gateways present a client certificate to every backend they
+reach over TLS, and the backend checks it.
+
+```yaml
+spec:
+  gateway:
+    implementation: portus
+    backendClientCertificate: {}
+```
+
+- **What to trust:** the CA in the ClusterTrustBundle
+  `k8scmdr-gateway-client-ca`. Any pod can read it, or mount it with a
+  `clusterTrustBundle` projected volume.
+- **What to check:** the URI `spiffe://<cluster>/k8scmdr-system/gateway`,
+  the certificate's only name. Both Gateways, `sandboxes` and `public`,
+  present it.
+- **Rotation:** cert-manager issues it from a CA of the cluster's own and
+  renews it daily, with a new key each time. The CA lasts ten years and
+  keeps its key when renewed, so the bundle stays valid; `cluster up`
+  refreshes it.
+- **Backends that ask for no certificate** ignore it, and plain HTTP
+  backends never see it.
+- **It needs Portus.** Removing it turns it off on the next `cluster up` and
+  deletes the bundle.
+
 ### Public hostnames
 
 Everything on the cluster is private by default: reachable over the VPN or

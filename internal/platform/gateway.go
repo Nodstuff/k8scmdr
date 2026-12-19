@@ -98,6 +98,9 @@ type GatewayOptions struct {
 	// ClientCA makes the HTTPS listener ask for client certificates,
 	// trusting ClientCAConfigMap.
 	ClientCA bool
+	// BackendClientCert makes the Gateways present BackendClientSecret to
+	// TLS backends.
+	BackendClientCert bool
 	// Public, if set, is spec.gateway.public: the Gateway PublicGateway and
 	// its internet-facing load balancer.
 	Public *v1alpha1.PublicGateway
@@ -119,6 +122,7 @@ func GatewayFor(c *v1alpha1.Cluster, impl v1alpha1.GatewayImplementation) Gatewa
 		}
 	}
 	g.ClientCA = spec.ClientCertificates != nil
+	g.BackendClientCert = spec.BackendClientCertificate != nil
 	g.Public = spec.Public
 	switch impl {
 	case v1alpha1.GatewayPortus:
@@ -151,6 +155,9 @@ func (g GatewayOptions) validate() error {
 	}
 	if g.ClientCA && g.Implementation != v1alpha1.GatewayPortus {
 		return fmt.Errorf("spec.gateway.clientCertificates needs the Portus gateway, not %s", g.Implementation)
+	}
+	if g.BackendClientCert && g.Implementation != v1alpha1.GatewayPortus {
+		return fmt.Errorf("spec.gateway.backendClientCertificate needs the Portus gateway, not %s", g.Implementation)
 	}
 	if g.Public != nil && g.Implementation != v1alpha1.GatewayPortus {
 		return fmt.Errorf("spec.gateway.public needs the Portus gateway, not %s", g.Implementation)
@@ -273,12 +280,13 @@ func (g GatewayOptions) values() map[string]any {
 		ai = map[string]any{"enabled": true, "ledgerClients": clients}
 	}
 	return map[string]any{
-		"implementation":  string(g.Implementation),
-		"service":         GatewayServiceFQDN(g.Implementation),
-		"aiGateway":       ai,
-		"portusNamespace": portusNamespace,
-		"clientCA":        g.ClientCA,
-		"public":          g.publicValues(),
+		"implementation":           string(g.Implementation),
+		"service":                  GatewayServiceFQDN(g.Implementation),
+		"aiGateway":                ai,
+		"portusNamespace":          portusNamespace,
+		"clientCA":                 g.ClientCA,
+		"backendClientCertificate": g.BackendClientCert,
+		"public":                   g.publicValues(),
 	}
 }
 

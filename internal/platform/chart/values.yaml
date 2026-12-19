@@ -16,6 +16,9 @@ gateway:
   # Ask HTTPS clients for a certificate, trusting the ConfigMap
   # k8scmdr-client-ca; Portus only.
   clientCA: false
+  # Present a cert-manager client certificate (Secret gateway-client-tls)
+  # to TLS backends; Portus only.
+  backendClientCertificate: false
   # spec.gateway.public: the Gateway "public" and its internet-facing NLB,
   # with a listener per hostname ({name, namespaces}). Portus with TLS only.
   public:

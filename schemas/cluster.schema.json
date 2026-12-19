@@ -436,6 +436,10 @@
               },
               "type": "object"
             },
+            "backendClientCertificate": {
+              "description": "BackendClientCertificate makes the Gateways present a client\ncertificate to every backend they reach over TLS, so a backend can\nrefuse callers that are not the gateway. Backends that ask for none\nignore it. Portus only. Off when absent.",
+              "type": "object"
+            },
             "clientCertificates": {
               "additionalProperties": false,
               "description": "ClientCertificates makes the HTTPS listener ask clients for a\ncertificate, for apps that log in with one. Off when absent.",

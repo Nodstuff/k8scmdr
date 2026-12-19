@@ -1,6 +1,7 @@
 {{- $domain := printf "%s.%s" .Values.cluster .Values.zone }}
 {{- if .Values.gateway.implementation }}
 {{- $envoy := eq .Values.gateway.implementation "envoy" }}
+{{- $backend := and .Values.gateway.backendClientCertificate (not $envoy) }}
 {{- if $envoy }}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
@@ -62,11 +63,18 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   gatewayClassName: {{ if $envoy }}k8scmdr{{ else }}portus-gateway{{ end }}
-  {{- if and .Values.gateway.clientCA .Values.tls.enabled }}
+  {{- $frontend := and .Values.gateway.clientCA .Values.tls.enabled }}
+  {{- if or $frontend $backend }}
+  tls:
+  {{- end }}
+  {{- if $backend }}
+    backend:
+      clientCertificateRef: { group: "", kind: Secret, name: gateway-client-tls }
+  {{- end }}
+  {{- if $frontend }}
   # Ask HTTPS clients for a certificate, signed by a CA k8scmdr copies from
   # the spec's ClusterTrustBundles. One without still connects. default
   # covers every HTTPS port, and 443 is the only one.
-  tls:
     frontend:
       default:
         validation:
@@ -137,6 +145,11 @@ metadata:
   namespace: {{ $.Release.Namespace }}
 spec:
   gatewayClassName: portus-gateway
+  {{- if $backend }}
+  tls:
+    backend:
+      clientCertificateRef: { group: "", kind: Secret, name: gateway-client-tls }
+  {{- end }}
   listeners:
     {{- range .hostnames }}
     - name: {{ printf "https-%s" .name | quote }}

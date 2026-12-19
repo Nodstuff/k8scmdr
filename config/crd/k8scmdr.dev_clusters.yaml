@@ -379,6 +379,13 @@ spec:
                         pattern: ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
                         type: string
                     type: object
+                  backendClientCertificate:
+                    description: |-
+                      BackendClientCertificate makes the Gateways present a client
+                      certificate to every backend they reach over TLS, so a backend can
+                      refuse callers that are not the gateway. Backends that ask for none
+                      ignore it. Portus only. Off when absent.
+                    type: object
                   clientCertificates:
                     description: |-
                       ClientCertificates makes the HTTPS listener ask clients for a
