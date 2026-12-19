@@ -280,7 +280,7 @@ the cluster needs the operator. Both are off until you set them, even to `{}`:
 spec:
   operators:
     cloudnativePG: {}      # CloudNativePG, in cnpg-system
-    externalSecrets: {}    # external-secrets, in external-secrets
+    externalSecrets: {}    # external-secrets, in external-secrets; no namespace may use its stores until listed (below)
 ```
 
 Run `cluster up` after you change it. Each chart is pinned in
@@ -328,11 +328,26 @@ describes this setup):
 | `aws-secrets-manager` | Secrets Manager, in the cluster's region |
 | `aws-parameter-store` | Parameter Store, in the cluster's region |
 
-Both stores serve every namespace. Anyone who may create an
-`ExternalSecret`, which includes every sandbox's owner and every namespaced
-identity, can read every `k8scmdr/<cluster>/*` secret and parameter, not
-only their own. Keep a secret that one tenant must not see out of the
-cluster's names, or out of a cluster other tenants use.
+Only the namespaces listed in `spec.operators.externalSecrets.namespaces`
+may use the stores; an `ExternalSecret` in any other namespace cannot. With
+none listed, no namespace can use them. Anyone who may create an
+`ExternalSecret` in a listed namespace can read every `k8scmdr/<cluster>/*`
+secret and parameter, not only their own, so list only namespaces whose
+users may see all of them, and keep a secret that one of them must not see
+out of the cluster's names.
+
+```yaml
+spec:
+  operators:
+    externalSecrets:
+      namespaces: [shop, billing]
+```
+
+**Upgrading:** before k8scmdr limited the stores, every namespace could use
+them. If you use external-secrets, list the namespaces whose `ExternalSecret`
+objects use the stores before your next `cluster up`; that run adds the
+limit, and from then on those objects in any namespace not listed stop
+syncing.
 
 ```yaml
 apiVersion: external-secrets.io/v1

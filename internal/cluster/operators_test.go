@@ -20,7 +20,7 @@ func TestVarsExternalSecretsRole(t *testing.T) {
 	if Vars(c)["external_secrets"] != false {
 		t.Error("CloudNativePG alone must not create the external-secrets role")
 	}
-	c.Spec.Operators.ExternalSecrets = &v1alpha1.OperatorSpec{}
+	c.Spec.Operators.ExternalSecrets = &v1alpha1.ExternalSecretsSpec{}
 	if Vars(c)["external_secrets"] != true {
 		t.Error("externalSecrets: {} must create the role")
 	}
@@ -68,7 +68,7 @@ func TestUpChecksOperatorRemovalBeforeTerraform(t *testing.T) {
 	g := &guardPlatform{}
 	m.Platform = g
 	with := eksCluster()
-	with.Spec.Operators = &v1alpha1.OperatorsSpec{ExternalSecrets: &v1alpha1.OperatorSpec{}}
+	with.Spec.Operators = &v1alpha1.OperatorsSpec{ExternalSecrets: &v1alpha1.ExternalSecretsSpec{}}
 	if _, err := m.Up(ctx, with); err != nil {
 		t.Fatal(err)
 	}

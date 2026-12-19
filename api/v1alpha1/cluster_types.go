@@ -259,9 +259,24 @@ type OperatorsSpec struct {
 	// ClusterSecretStore named aws-secrets-manager and one named
 	// aws-parameter-store. Their AWS access is limited to secrets named
 	// k8scmdr/<cluster>/* and parameters named /k8scmdr/<cluster>/*, and
-	// every namespace may use them: any tenant can read all of those.
+	// only the namespaces in namespaces may use them: each of those can
+	// read all of it.
 	// +optional
-	ExternalSecrets *OperatorSpec `json:"externalSecrets,omitempty"`
+	ExternalSecrets *ExternalSecretsSpec `json:"externalSecrets,omitempty"`
+}
+
+// ExternalSecretsSpec configures external-secrets.
+type ExternalSecretsSpec struct {
+	OperatorSpec `json:",inline"`
+
+	// Namespaces may use the two ClusterSecretStores; no other namespace
+	// can. Empty: none can.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:items:MaxLength=63
+	Namespaces []string `json:"namespaces,omitempty"`
 }
 
 // OperatorSpec configures one operator.

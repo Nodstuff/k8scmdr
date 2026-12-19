@@ -566,8 +566,20 @@ spec:
                       ClusterSecretStore named aws-secrets-manager and one named
                       aws-parameter-store. Their AWS access is limited to secrets named
                       k8scmdr/<cluster>/* and parameters named /k8scmdr/<cluster>/*, and
-                      every namespace may use them: any tenant can read all of those.
+                      only the namespaces in namespaces may use them: each of those can
+                      read all of it.
                     properties:
+                      namespaces:
+                        description: |-
+                          Namespaces may use the two ClusterSecretStores; no other namespace
+                          can. Empty: none can.
+                        items:
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        maxItems: 50
+                        type: array
+                        x-kubernetes-list-type: set
                       version:
                         description: |-
                           Version of the operator's Helm chart. Empty: the version this k8scmdr

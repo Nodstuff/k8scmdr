@@ -92,6 +92,8 @@ type ExternalSecretsOptions struct {
 	Version string
 	// Region is where the stores look for secrets: the cluster's.
 	Region string
+	// Namespaces may use the stores; none other can.
+	Namespaces []string
 }
 
 // OperatorsFor is the operators c's spec asks for, with this k8scmdr's
@@ -110,7 +112,8 @@ func OperatorsFor(c *v1alpha1.Cluster) OperatorsOptions {
 		if c.Spec.AWS != nil {
 			region = c.Spec.AWS.Region
 		}
-		out.ExternalSecrets = &ExternalSecretsOptions{Version: cmpOr(s.ExternalSecrets.Version, ExternalSecretsVersion), Region: region}
+		out.ExternalSecrets = &ExternalSecretsOptions{Version: cmpOr(s.ExternalSecrets.Version, ExternalSecretsVersion), Region: region,
+			Namespaces: s.ExternalSecrets.Namespaces}
 	}
 	return out
 }
@@ -166,9 +169,13 @@ func (o OperatorsOptions) components() []Component {
 
 // values are the platform chart's operator values.
 func (o OperatorsOptions) values() map[string]any {
-	es := map[string]any{"enabled": false, "region": ""}
+	es := map[string]any{"enabled": false, "region": "", "namespaces": []any{}}
 	if e := o.ExternalSecrets; e != nil {
-		es = map[string]any{"enabled": true, "region": e.Region}
+		ns := make([]any, 0, len(e.Namespaces))
+		for _, n := range e.Namespaces {
+			ns = append(ns, n)
+		}
+		es = map[string]any{"enabled": true, "region": e.Region, "namespaces": ns}
 	}
 	return map[string]any{"externalSecrets": es}
 }

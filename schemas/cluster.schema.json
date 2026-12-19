@@ -610,8 +610,19 @@
             },
             "externalSecrets": {
               "additionalProperties": false,
-              "description": "ExternalSecrets runs external-secrets in external-secrets, with a\nClusterSecretStore named aws-secrets-manager and one named\naws-parameter-store. Their AWS access is limited to secrets named\nk8scmdr/\u003ccluster\u003e/* and parameters named /k8scmdr/\u003ccluster\u003e/*, and\nevery namespace may use them: any tenant can read all of those.",
+              "description": "ExternalSecrets runs external-secrets in external-secrets, with a\nClusterSecretStore named aws-secrets-manager and one named\naws-parameter-store. Their AWS access is limited to secrets named\nk8scmdr/\u003ccluster\u003e/* and parameters named /k8scmdr/\u003ccluster\u003e/*, and\nonly the namespaces in namespaces may use them: each of those can\nread all of it.",
               "properties": {
+                "namespaces": {
+                  "description": "Namespaces may use the two ClusterSecretStores; no other namespace\ncan. Empty: none can.",
+                  "items": {
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array",
+                  "x-kubernetes-list-type": "set"
+                },
                 "version": {
                   "description": "Version of the operator's Helm chart. Empty: the version this k8scmdr\npins.",
                   "pattern": "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$",

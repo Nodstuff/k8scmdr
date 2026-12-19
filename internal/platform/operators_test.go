@@ -3,6 +3,8 @@ package platform
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -104,7 +107,7 @@ func TestComponentsWithOperators(t *testing.T) {
 func TestOperatorComponents(t *testing.T) {
 	cs := Components(Options{Operators: OperatorsFor(operatorCluster(&v1alpha1.OperatorsSpec{
 		CloudNativePG:   &v1alpha1.OperatorSpec{},
-		ExternalSecrets: &v1alpha1.OperatorSpec{Version: "2.14.0"},
+		ExternalSecrets: &v1alpha1.ExternalSecretsSpec{OperatorSpec: v1alpha1.OperatorSpec{Version: "2.14.0"}},
 	}))})
 	by := map[string]Component{}
 	for _, c := range cs {
@@ -135,7 +138,7 @@ func TestOperatorsForPinsVersions(t *testing.T) {
 	if got := OperatorsFor(operatorCluster(nil)); got.CloudNativePG != nil || got.ExternalSecrets != nil {
 		t.Errorf("no spec.operators must install nothing: %+v", got)
 	}
-	got := OperatorsFor(operatorCluster(&v1alpha1.OperatorsSpec{ExternalSecrets: &v1alpha1.OperatorSpec{}}))
+	got := OperatorsFor(operatorCluster(&v1alpha1.OperatorsSpec{ExternalSecrets: &v1alpha1.ExternalSecretsSpec{}}))
 	if got.CloudNativePG != nil || got.ExternalSecrets == nil || got.ExternalSecrets.Version != ExternalSecretsVersion || got.ExternalSecrets.Region != "eu-west-2" {
 		t.Errorf("got %+v", got)
 	}
@@ -309,5 +312,42 @@ func TestTeardownWithoutOperatorsTouchesNoObjects(t *testing.T) {
 	in := &Installer{Timeout: 2 * time.Second}
 	if err := in.teardown(context.Background(), k, operatorClients{disc: k.Discovery(), dyn: d}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A ClusterSecretStore without conditions serves every namespace, so each
+// store must carry the listed namespaces, or with none listed a condition
+// no namespace meets.
+func TestSecretStoresServeOnlyListedNamespaces(t *testing.T) {
+	for _, tc := range []struct {
+		namespaces []string
+		want       string
+	}{
+		{[]string{"team-a", "team-b"}, `[map[namespaces:[team-a team-b]]]`},
+		{nil, `[map[namespaceSelector:map[matchExpressions:[map[key:kubernetes.io/metadata.name operator:DoesNotExist]]]]]`},
+	} {
+		ops := OperatorsFor(operatorCluster(&v1alpha1.OperatorsSpec{ExternalSecrets: &v1alpha1.ExternalSecretsSpec{Namespaces: tc.namespaces}}))
+		out := render(t, Options{Cluster: "dev", Zone: "sbx.example.com", Operators: ops})
+		dec := utilyaml.NewYAMLOrJSONDecoder(strings.NewReader(out), 4096)
+		stores := 0
+		for {
+			var u unstructured.Unstructured
+			if err := dec.Decode(&u.Object); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if u.GetKind() != "ClusterSecretStore" {
+				continue
+			}
+			stores++
+			got, _, _ := unstructured.NestedSlice(u.Object, "spec", "conditions")
+			if fmt.Sprint(got) != tc.want {
+				t.Errorf("namespaces %v: %s conditions = %v, want %s", tc.namespaces, u.GetName(), got, tc.want)
+			}
+		}
+		if stores != 2 {
+			t.Errorf("namespaces %v: %d stores, want 2", tc.namespaces, stores)
+		}
 	}
 }
