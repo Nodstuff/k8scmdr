@@ -111,7 +111,9 @@ func newVPNJoin() *cobra.Command {
 		Long: "Adds this machine to the cluster's WireGuard server, sends the cluster's names\n" +
 			"to the tunnel's DNS (asking for your password once), opens the tunnel in the\n" +
 			"WireGuard app and waits until sandboxes answer. Running it again is safe: it\n" +
-			"keeps your key and address and skips what is already done.\n\n" +
+			"keeps your key and address and skips what is already done. A new key for a\n" +
+			"peer name that exists needs --replace, as the config holding the old key\n" +
+			"stops working.\n\n" +
 			"Once the tunnel works it closes the API's public endpoint, so from then on\n" +
 			"everyone reaches the cluster through the VPN (--keep-public-api leaves it\n" +
 			"open). It needs the API, so the first machine joins while the endpoint is\n" +
@@ -164,6 +166,7 @@ func newVPNJoin() *cobra.Command {
 	cmd.Flags().BoolVar(&o.noDNS, "no-dns", false, "do not write /etc/resolver/<domain>")
 	cmd.Flags().BoolVar(&keepPublic, "keep-public-api", false, "leave the cluster's public API endpoint open (others still have to join)")
 	cmd.Flags().BoolVar(&o.reimport, "reimport", false, "open the config in the app even if it has not changed")
+	cmd.Flags().BoolVar(&o.replace, "replace", false, "give an existing peer of the same name this machine's key; the config holding its old key stops working")
 	cmd.Flags().DurationVar(&wait, "wait", 3*time.Minute, "how long to wait for the tunnel to work (0 to skip)")
 	return cmd
 }
@@ -171,6 +174,7 @@ func newVPNJoin() *cobra.Command {
 type joinOpts struct {
 	cluster, name, out, config string
 	noOpen, noDNS, reimport    bool
+	replace                    bool
 }
 
 type joinResult struct {
@@ -218,7 +222,7 @@ func vpnJoin(ctx context.Context, w io.Writer, o joinOpts) (*joinResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	peer, serverPub, err := s.AddPeer(ctx, o.name, owner, pub, false)
+	peer, serverPub, err := s.AddPeer(ctx, o.name, owner, pub, false, o.replace)
 	if err != nil {
 		return nil, err
 	}
@@ -614,6 +618,7 @@ func newVPNInvite() *cobra.Command {
 		out     string
 		dns     bool
 		limited bool
+		replace bool
 	)
 	cmd := &cobra.Command{
 		Use:   "invite CLUSTER PEER",
@@ -622,6 +627,8 @@ func newVPNInvite() *cobra.Command {
 its config, for a colleague whose machine cannot reach the API yet (the
 public endpoint closes once someone joins) or for a CI job. Hand the file
 over as a secret: it holds the peer's private key. ` + "`vpn remove`" + ` revokes it.
+If PEER exists, invite refuses unless --replace, which gives it the new key
+and stops its old config.
 
 The colleague, or the CI job, installs it with
 ` + "`k8scmdr vpn join CLUSTER --config PEER.conf`" + `, then runs
@@ -680,7 +687,7 @@ itself instead of running ` + "`vpn join`" + `.`,
 			if u, err := user.Current(); err == nil {
 				inviter = "invited by " + u.Username
 			}
-			peer, serverPub, err := s.AddPeer(ctx, name, inviter, pub, limited)
+			peer, serverPub, err := s.AddPeer(ctx, name, inviter, pub, limited, replace)
 			if err != nil {
 				return err
 			}
@@ -709,6 +716,7 @@ itself instead of running ` + "`vpn join`" + `.`,
 	}
 	cmd.Flags().StringVarP(&out, "output", "o", "", "where to write the config (default PEER.conf)")
 	cmd.Flags().BoolVar(&limited, "limited", false, "let the peer reach only the tunnel's DNS and the gateway's HTTPS")
+	cmd.Flags().BoolVar(&replace, "replace", false, "give an existing peer of the same name a new key; the config holding its old key stops working")
 	cmd.Flags().BoolVar(&dns, "dns", false, "send all DNS through the tunnel (for Linux and CI; macOS uses /etc/resolver from vpn join)")
 	return cmd
 }

@@ -22,6 +22,10 @@ there; the cluster keeps public keys only. It writes
 tunnel's DNS (sudo asks once), opens the config in the WireGuard app (or its
 App Store page), starts the tunnel and waits until the cluster's API answers
 through it. Running it again is safe: same key, same address, nothing redone.
+A peer name that already has another key, such as one taken by an invite or
+by a machine whose config was deleted, is refused unless `--replace`, which
+gives the peer this machine's key and stops the config holding the old one.
+`vpn invite` refuses an existing name the same way.
 
 Only the tunnel's DNS server and the cluster's service network go through
 the tunnel; the rest of your traffic is untouched. The registry is a route on
