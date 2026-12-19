@@ -44,8 +44,9 @@ func WithPodDNS(corefile, domain, gateway string) string {
 }
 
 // ensurePodDNS adds the block to the cluster's CoreDNS (kube-system/coredns,
-// on EKS and k3s alike), which reloads it within a minute. An EKS add-on
-// update can reset the ConfigMap; the next bootstrap puts it back.
+// on EKS and k3s alike), which reloads it within a minute. EKS add-on
+// updates keep it (PRESERVE); should the ConfigMap be reset anyway, the next
+// bootstrap puts it back.
 func ensurePodDNS(ctx context.Context, k kubernetes.Interface, domain, gateway string) error {
 	cms := k.CoreV1().ConfigMaps("kube-system")
 	cm, err := cms.Get(ctx, "coredns", metav1.GetOptions{})

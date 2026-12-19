@@ -103,7 +103,19 @@ variable "pod_identities" {
 }
 
 variable "access_roles" {
-  description = "IAM role ARNs, besides the creator's, that reach the cluster's API (spec.access.roles)."
+  description = "IAM role ARNs, besides admin_role, that reach the cluster's API (spec.access.roles)."
   type        = list(string)
   default     = []
+}
+
+variable "admin_role" {
+  description = "The IAM role ARN with the cluster's admin access entry, as recorded from the admin_role output. Empty on a cluster's first apply: the role running it."
+  type        = string
+  default     = ""
+}
+
+variable "addon_versions" {
+  description = "EKS add-on name to version, as recorded from the addon_versions output. An add-on not listed gets the newest version for kubernetes_version."
+  type        = map(string)
+  default     = {}
 }
