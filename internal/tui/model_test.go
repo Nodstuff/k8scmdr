@@ -286,17 +286,26 @@ func TestYoursComesFromTheClusterNotTheOSUser(t *testing.T) {
 }
 
 func TestListLoadsDoNotOverlap(t *testing.T) {
-	m := start(t, fakeBackend()).(Model)
-	first := m.loadRows()
+	var m tea.Model = start(t, fakeBackend())
+	first := m.(Model).loadRows()
 	if first == nil {
 		t.Fatal("no load once the last one finished")
 	}
-	if m.loadRows() != nil {
+	m, _ = m.Update(tickMsg{})
+	m, _ = m.Update(first())
+	if m.(Model).rowLoads.running.Load() {
+		t.Fatal("a tick during a load queued another load")
+	}
+	second := m.(Model).loadRows()
+	if second == nil {
+		t.Fatal("no load after the first finished")
+	}
+	if m.(Model).loadRows() != nil {
 		t.Fatal("a second load started while the first still runs")
 	}
-	mm, _ := m.Update(first())
-	if mm.(Model).loadRows() == nil {
-		t.Fatal("no load after the first finished")
+	m, _ = m.Update(second())
+	if !m.(Model).rowLoads.running.Load() {
+		t.Fatal("a refresh asked for during a load did not load again once it ended, so the list can miss the change")
 	}
 }
 

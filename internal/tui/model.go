@@ -59,11 +59,11 @@ type Model struct {
 	rows        []SandboxRow
 	rowsErr     error
 	loaded      bool
-	// rowsLoading is set while the list loads. Every copy of the Model
-	// shares it, so a slow cluster does not pile loads up behind each other.
-	rowsLoading *atomic.Bool
-	cursor      int
-	details     map[string]*detailState
+	// rowLoads is shared by every copy of the Model, so a slow cluster does
+	// not pile loads up behind each other.
+	rowLoads *rowLoads
+	cursor   int
+	details  map[string]*detailState
 
 	screen screen
 	sel    SandboxRow
@@ -76,7 +76,7 @@ type Model struct {
 
 // New returns the TUI's model.
 func New(version string, be Backend) Model {
-	m := Model{be: be, version: version, details: map[string]*detailState{}, rowsLoading: new(atomic.Bool)}
+	m := Model{be: be, version: version, details: map[string]*detailState{}, rowLoads: &rowLoads{}}
 	m.setTheme(true)
 	m.spin = spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(m.th.warnText))
 	return m
@@ -149,9 +149,19 @@ func (m Model) loadClusters() tea.Cmd {
 	}
 }
 
-// loadRows fetches the list unless a load is already running.
+// rowLoads says whether the list is loading, and whether it must load
+// again once that load ends.
+type rowLoads struct{ running, again atomic.Bool }
+
+// loadRows fetches the list. If a load is already running it loads once more
+// when that one ends, since that load may have started before the change it
+// is asked to show.
 func (m Model) loadRows() tea.Cmd {
-	if m.be.Sandboxes == nil || !m.rowsLoading.CompareAndSwap(false, true) {
+	if m.be.Sandboxes == nil {
+		return nil
+	}
+	if !m.rowLoads.running.CompareAndSwap(false, true) {
+		m.rowLoads.again.Store(true)
 		return nil
 	}
 	f := m.be.Sandboxes
@@ -248,16 +258,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clusters, m.clustersErr = msg.rows, msg.err
 		return m, nil
 	case rowsMsg:
-		m.rowsLoading.Store(false)
+		m.rowLoads.running.Store(false)
+		var again tea.Cmd
+		if m.rowLoads.again.Swap(false) {
+			again = m.loadRows()
+		}
 		m.loaded = true
 		m.rows, m.rowsErr = msg.rows, msg.err
 		if m.cursor >= len(m.rows) {
 			m.cursor = max(len(m.rows)-1, 0)
 		}
 		if r, ok := m.selected(); ok && m.screen == scrHome {
-			return m, m.loadDetail(r, false)
+			return m, tea.Batch(again, m.loadDetail(r, false))
 		}
-		return m, nil
+		return m, again
 	case detailMsg:
 		st := m.details[msg.key]
 		if st == nil {
@@ -277,7 +291,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch m.screen {
 		case scrHome:
-			cmds = append(cmds, m.loadRows())
+			if !m.rowLoads.running.Load() {
+				cmds = append(cmds, m.loadRows())
+			}
 			if r, ok := m.selected(); ok {
 				cmds = append(cmds, m.loadDetail(r, true))
 			}
