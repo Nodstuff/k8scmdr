@@ -231,3 +231,7 @@ k8scmdr tenant delete t1 -c dev                         # drops the database, st
 A tenant's details live in the Secret `tenant-<name>` in `k8scmdr-core`;
 creating it again keeps its passwords. Dex's admin login is in
 `core-dex-admin`. Tenants cannot connect to each other's databases.
+Postgres and NATS admit only sandboxes' namespaces, the namespaces in
+`spec.access.namespaced` and the VPN, so an app that uses a tenant made
+here must run in one of those (see
+[clusters.md](clusters.md#the-platform)).
