@@ -33,8 +33,8 @@ const AnnotationAPIAllowlist = "k8scmdr.dev/api-allowlist"
 const AnnotationPublicAPI = "k8scmdr.dev/public-api"
 
 // AnnotationAdminRole is the IAM role ARN with the cluster's admin access
-// entry: whoever ran its first apply under this k8scmdr. Later applies keep
-// it, whoever runs them.
+// entry: whoever ran the apply that made the entry. Later applies keep it,
+// whoever runs them.
 const AnnotationAdminRole = "k8scmdr.dev/admin-role"
 
 // AnnotationAddonVersions holds the EKS add-on versions as comma-separated
@@ -204,6 +204,9 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 		}
 	}
 
+	if err := m.pinAdminRole(ctx, c); err != nil {
+		return nil, err
+	}
 	c.Status.Phase = "Provisioning"
 	c.Status.State = m.Store.Location(c.Name)
 	c.Status.Registry = registryHost(c)
@@ -276,6 +279,9 @@ func (m *Manager) ClosePublicAPI(ctx context.Context, name string) error {
 		c.Annotations = map[string]string{}
 	}
 	c.Annotations[AnnotationPublicAPI] = "closed"
+	if err := m.pinAdminRole(ctx, c); err != nil {
+		return err
+	}
 	fmt.Fprintf(m.log(), "→ closing %s's public API endpoint; it is reached through the VPN from now on (EKS takes a few minutes)\n", name)
 	start := m.now()
 	out, err := m.runner(name).Apply(ctx, Vars(c))
@@ -446,6 +452,28 @@ func Vars(c *v1alpha1.Cluster) map[string]any {
 		"external_secrets":             c.Spec.Operators != nil && c.Spec.Operators.ExternalSecrets != nil,
 		"pod_identities":               podIdentities(c.Spec.EKS.PodIdentities),
 	}
+}
+
+// adminEntry is the module's admin access entry in Terraform state.
+const adminEntry = `module.eks.aws_eks_access_entry.this["cluster_creator"]`
+
+// pinAdminRole records, for a cluster whose record names no admin role, the
+// role its admin access entry already has: a cluster made before the role was
+// recorded, or one whose first apply failed after making the entry. Without
+// it the next apply would move the entry to whoever runs it. No entry yet
+// leaves the record empty, so the next apply makes it for its caller.
+func (m *Manager) pinAdminRole(ctx context.Context, c *v1alpha1.Cluster) error {
+	if c.Annotations[AnnotationAdminRole] != "" {
+		return nil
+	}
+	r, err := m.runner(c.Name).Attribute(ctx, Vars(c), adminEntry, "principal_arn")
+	if err != nil {
+		return fmt.Errorf("reading the cluster's admin role from Terraform state: %w; or set metadata.annotations %s in the cluster file", err, AnnotationAdminRole)
+	}
+	if r != "" {
+		c.Annotations[AnnotationAdminRole] = r
+	}
+	return nil
 }
 
 // recordApplied keeps what an apply settled that later applies must not

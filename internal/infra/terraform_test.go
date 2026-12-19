@@ -6,7 +6,39 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	tfjson "github.com/hashicorp/terraform-json"
 )
+
+// The admin entry sits in a child module; a miss reads as "" (no entry yet),
+// so a lookup that stops at the root would silently move the cluster's admin.
+func TestFindAttribute(t *testing.T) {
+	const addr = `module.eks.aws_eks_access_entry.this["cluster_creator"]`
+	root := &tfjson.StateModule{
+		Resources: []*tfjson.StateResource{{Address: "aws_vpc_endpoint.s3"}},
+		ChildModules: []*tfjson.StateModule{
+			{Address: "module.vpc"},
+			{Address: "module.eks", Resources: []*tfjson.StateResource{
+				{Address: `module.eks.aws_eks_access_entry.this["ci"]`, AttributeValues: map[string]any{"principal_arn": "arn:ci"}},
+				{Address: addr, AttributeValues: map[string]any{"principal_arn": "arn:admin"}},
+				{Address: "module.eks.aws_eks_cluster.this[0]", AttributeValues: map[string]any{"version": nil}},
+			}},
+		},
+	}
+	for _, tc := range []struct {
+		addr, attr, want string
+		wantErr          bool
+	}{
+		{addr: addr, attr: "principal_arn", want: "arn:admin"},
+		{addr: `module.eks.aws_eks_access_entry.this["other"]`, attr: "principal_arn"},
+		{addr: "module.eks.aws_eks_cluster.this[0]", attr: "version", wantErr: true},
+	} {
+		got, err := findAttribute(root, tc.addr, tc.attr)
+		if got != tc.want || (err != nil) != tc.wantErr {
+			t.Errorf("findAttribute(%s, %s) = %q, %v; want %q, error %v", tc.addr, tc.attr, got, err, tc.want, tc.wantErr)
+		}
+	}
+}
 
 func TestExtractWritesModuleAndLockFile(t *testing.T) {
 	dir := t.TempDir()

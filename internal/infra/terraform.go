@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-exec/tfexec"
+	tfjson "github.com/hashicorp/terraform-json"
 )
 
 //go:embed tf/eks/*.tf tf/eks/.terraform.lock.hcl
@@ -43,6 +44,9 @@ type Backend struct {
 type Runner interface {
 	Apply(ctx context.Context, vars map[string]any) (map[string]string, error)
 	Destroy(ctx context.Context, vars map[string]any) error
+	// Attribute returns a string attribute of the resource at address in
+	// the module's state, or "" when state holds no such resource.
+	Attribute(ctx context.Context, vars map[string]any, address, attribute string) (string, error)
 }
 
 // TerraformRunner runs a module with the terraform or tofu binary.
@@ -91,6 +95,46 @@ func (r *TerraformRunner) Destroy(ctx context.Context, vars map[string]any) erro
 		return fmt.Errorf("terraform destroy: %w", err)
 	}
 	return nil
+}
+
+// Attribute reads the module's state; nothing it holds reaches Log.
+func (r *TerraformRunner) Attribute(ctx context.Context, vars map[string]any, address, attribute string) (string, error) {
+	tf, err := r.prepare(ctx, vars)
+	if err != nil {
+		return "", err
+	}
+	// State holds secrets, such as the VPN's keys.
+	tf.SetStdout(io.Discard)
+	st, err := tf.Show(ctx)
+	if err != nil {
+		return "", fmt.Errorf("terraform show: %w", err)
+	}
+	if st.Values == nil {
+		return "", nil
+	}
+	return findAttribute(st.Values.RootModule, address, attribute)
+}
+
+func findAttribute(mod *tfjson.StateModule, address, attribute string) (string, error) {
+	if mod == nil {
+		return "", nil
+	}
+	for _, res := range mod.Resources {
+		if res.Address != address {
+			continue
+		}
+		v, ok := res.AttributeValues[attribute].(string)
+		if !ok {
+			return "", fmt.Errorf("%s in Terraform state has no string %s", address, attribute)
+		}
+		return v, nil
+	}
+	for _, child := range mod.ChildModules {
+		if v, err := findAttribute(child, address, attribute); v != "" || err != nil {
+			return v, err
+		}
+	}
+	return "", nil
 }
 
 func (r *TerraformRunner) prepare(ctx context.Context, vars map[string]any) (*tfexec.Terraform, error) {

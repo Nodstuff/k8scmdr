@@ -116,8 +116,8 @@ module "eks" {
 
   # The admin entry, like the KMS key's administrators, is admin_role, not
   # whoever runs this apply, so another person's `cluster up` cannot take it
-  # over. It keeps the module's "cluster_creator" key, so a cluster made
-  # before admin_role existed keeps its entry when its creator applies.
+  # over. It keeps the module's "cluster_creator" key, where k8scmdr reads
+  # the role of a cluster made before admin_role existed.
   enable_cluster_creator_admin_permissions = false
   kms_key_administrators                   = [local.admin_role]
 
