@@ -23,6 +23,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # A tag ships only what passes here, whatever CI did with its commit.
+      - name: Generated files, vet and tests
+        run: make check
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
