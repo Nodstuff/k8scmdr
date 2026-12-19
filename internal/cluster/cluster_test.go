@@ -134,23 +134,30 @@ func TestUpKeepsAdminRoleAndAddonVersions(t *testing.T) {
 // A cluster whose record names no admin role keeps the one its access entry
 // already has, even when the apply fails, rather than passing to the caller.
 func TestUpPinsAdminRoleFromState(t *testing.T) {
-	ctx := context.Background()
-	m, run, store := newManager(t, "203.0.113.7")
-	const creator = "arn:aws:iam::123456789012:role/creator"
-	run.attrs = map[string]map[string]string{adminEntry: {"principal_arn": creator}}
-	run.applyErr = errors.New("boom")
-	if _, err := m.Up(ctx, eksCluster()); err == nil {
-		t.Fatal("want the apply's error")
-	}
-	if v := run.applied[0]["admin_role"]; v != creator {
-		t.Errorf("apply admin_role = %v, want %s", v, creator)
-	}
-	rec, err := store.Get(ctx, "dev")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rec.Annotations[AnnotationAdminRole] != creator {
-		t.Errorf("recorded admin role = %q, want %q", rec.Annotations[AnnotationAdminRole], creator)
+	for _, recorded := range []bool{false, true} {
+		ctx := context.Background()
+		m, run, store := newManager(t, "203.0.113.7")
+		if recorded { // made by a k8scmdr that did not record the role
+			if err := store.Put(ctx, eksCluster()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const creator = "arn:aws:iam::123456789012:role/creator"
+		run.attrs = map[string]map[string]string{adminEntry: {"principal_arn": creator}}
+		run.applyErr = errors.New("boom")
+		if _, err := m.Up(ctx, eksCluster()); err == nil {
+			t.Fatal("want the apply's error")
+		}
+		if v := run.applied[0]["admin_role"]; v != creator {
+			t.Errorf("recorded %v: apply admin_role = %v, want %s", recorded, v, creator)
+		}
+		rec, err := store.Get(ctx, "dev")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.Annotations[AnnotationAdminRole] != creator {
+			t.Errorf("recorded %v: admin role = %q, want %q", recorded, rec.Annotations[AnnotationAdminRole], creator)
+		}
 	}
 }
 
