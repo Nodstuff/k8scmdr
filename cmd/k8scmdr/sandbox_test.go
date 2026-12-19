@@ -97,8 +97,11 @@ func TestLsNotesClustersItLeavesOutOrThatAreNotReady(t *testing.T) {
 		c.Name, c.Status.Phase = name, v1alpha1.ClusterPhase(phase)
 		return c
 	}
-	notes := lsNotes([]*v1alpha1.Cluster{rec("dev", "Ready"), rec("stage", "Degraded"), rec("prod", "Ready")}, []string{"dev", "stage"})
-	if len(notes) != 2 || !strings.HasPrefix(notes[0], "stage is Degraded") || !strings.HasPrefix(notes[1], "prod is not on this machine") || !strings.Contains(notes[1], "vpn join prod --config") {
+	list, notes := lsNotes([]*v1alpha1.Cluster{rec("dev", "Ready"), rec("stage", "Degraded"), rec("prod", "Ready")}, []string{"dev", "stage", "gone"})
+	if !slices.Equal(list, []string{"dev", "stage"}) {
+		t.Errorf("list = %q, want the joined clusters that have a record", list)
+	}
+	if len(notes) != 3 || !strings.HasPrefix(notes[0], "stage is Degraded") || !strings.HasPrefix(notes[1], "prod is not on this machine") || !strings.Contains(notes[1], "vpn join prod --config") || !strings.Contains(notes[2], "kubeconfig/gone.yaml") {
 		t.Fatalf("notes = %q", notes)
 	}
 }
