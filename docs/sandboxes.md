@@ -119,8 +119,10 @@ The reaper is one pod in `k8scmdr-system`. Every 30 seconds it deletes each
 sandbox whose time has passed, the same way `down` does: its HTTPRoutes, its
 release (with hooks, which also removes the cluster-scoped objects it made),
 its images in the registry, the namespaces it owns, its tenant, then its
-namespace and volumes. A namespace that only carries a sandbox's label never
-expires the sandbox; only `sbx-<name>` does.
+namespace and volumes. It reads each sandbox's expiry again just before
+deleting it, so one extended or redeployed during a sweep stays. A namespace
+that only carries a sandbox's label never expires the sandbox; only
+`sbx-<name>` does.
 
 `ls` and `status` show an expiry that has passed as `overdue`. A sandbox more
 than 30 minutes overdue means the reaper is down or failing to delete it, so

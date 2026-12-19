@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/yaml"
@@ -66,6 +67,18 @@ func Sweep(ctx context.Context, e *sandbox.Env, now time.Time) error {
 	var first error
 	reportOrphans(e, nss.Items)
 	for _, name := range Due(nss.Items, now) {
+		// Each teardown can take minutes, so the list may be stale by now.
+		if due, err := stillDue(ctx, e, name, now); err != nil || !due {
+			if err != nil {
+				logf(e.Log, "sandbox %s: checking its expiry again: %v; leaving it this sweep", name, err)
+				if first == nil {
+					first = fmt.Errorf("sandbox %s: %w", name, err)
+				}
+			} else {
+				logf(e.Log, "sandbox %s was extended or redeployed; leaving it", name)
+			}
+			continue
+		}
 		logf(e.Log, "sandbox %s expired; tearing it down", name)
 		dctx, cancel := context.WithTimeout(ctx, DownTimeout)
 		err := sandbox.Down(dctx, e, name)
@@ -80,6 +93,19 @@ func Sweep(ctx context.Context, e *sandbox.Env, now time.Time) error {
 		logf(e.Log, "sandbox %s is gone", name)
 	}
 	return first
+}
+
+// stillDue re-reads a sandbox's namespace and says whether it is still due
+// at now. A namespace already gone is not.
+func stillDue(ctx context.Context, e *sandbox.Env, name string, now time.Time) (bool, error) {
+	ns, err := e.Core.Kube.CoreV1().Namespaces().Get(ctx, project.Namespace(name), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return len(Due([]corev1.Namespace{*ns}, now)) == 1, nil
 }
 
 // reported are the orphans last logged, so a namespace is reported when it
