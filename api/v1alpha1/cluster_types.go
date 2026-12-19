@@ -5,18 +5,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// ClusterProvider says how a Cluster comes to exist.
-// +kubebuilder:validation:Enum=eks;k3s;existing
+// ClusterProvider says how a Cluster comes to exist. Only eks so far.
+// +kubebuilder:validation:Enum=eks
 type ClusterProvider string
 
-const (
-	// ClusterProviderEKS is created by k8scmdr with Terraform.
-	ClusterProviderEKS ClusterProvider = "eks"
-	// ClusterProviderK3s is an EC2 box running k3s, created with Terraform.
-	ClusterProviderK3s ClusterProvider = "k3s"
-	// ClusterProviderExisting is adopted: k8scmdr only bootstraps it.
-	ClusterProviderExisting ClusterProvider = "existing"
-)
+// ClusterProviderEKS is created by k8scmdr with Terraform.
+const ClusterProviderEKS ClusterProvider = "eks"
 
 // AWSSpec is where AWS resources are created.
 //
@@ -36,9 +30,10 @@ type AWSSpec struct {
 	Tags map[string]string `json:"tags,omitempty"`
 }
 
-// NetworkSpec either creates a VPC or uses an existing one.
+// NetworkSpec is the VPC k8scmdr creates for the cluster. It never adopts an
+// existing one.
 //
-// +kubebuilder:validation:XValidation:rule="has(self.vpcId) != (has(self.create) && self.create)",message="set either create: true (with cidr) or vpcId"
+// +kubebuilder:validation:XValidation:rule="has(self.create) && self.create",message="create must be true: k8scmdr always creates the cluster's VPC"
 type NetworkSpec struct {
 	// +optional
 	Create bool `json:"create,omitempty"`
@@ -46,9 +41,6 @@ type NetworkSpec struct {
 	// +kubebuilder:default="10.60.0.0/16"
 	// +optional
 	CIDR string `json:"cidr,omitempty"`
-	// VPCID of an existing VPC.
-	// +optional
-	VPCID string `json:"vpcId,omitempty"`
 }
 
 // NodeGroup is one EKS managed node group. Instance types must be Graviton.
@@ -151,13 +143,6 @@ type PodIdentityS3 struct {
 	ReadWrite []string `json:"readWrite,omitempty"`
 }
 
-// ExistingSpec adopts a cluster k8scmdr did not create.
-type ExistingSpec struct {
-	// Context is the kubeconfig context to use.
-	// +kubebuilder:validation:MinLength=1
-	Context string `json:"context"`
-}
-
 // DNSSpec is the delegated zone sandbox hostnames live under.
 type DNSSpec struct {
 	// Zone such as sbx.example.com. The cluster's wildcard certificate is
@@ -176,29 +161,8 @@ type ClusterCore struct {
 	Storage *resource.Quantity `json:"storage,omitempty"`
 }
 
-// SandboxLimits caps what sandboxes on the cluster can use.
-type SandboxLimits struct {
-	// +kubebuilder:default=20
-	// +kubebuilder:validation:Minimum=1
-	// +optional
-	MaxSandboxes int32 `json:"maxSandboxes,omitempty"`
-	// PerSandbox becomes a ResourceQuota on each sandbox namespace.
-	// +optional
-	PerSandbox *SandboxQuota `json:"perSandbox,omitempty"`
-}
-
-// SandboxQuota is a per-sandbox resource cap.
-type SandboxQuota struct {
-	// +optional
-	CPU *resource.Quantity `json:"cpu,omitempty"`
-	// +optional
-	Memory *resource.Quantity `json:"memory,omitempty"`
-}
-
 // ClusterSpec is what a cluster should look like.
 //
-// +kubebuilder:validation:XValidation:rule="(self.provider == 'eks') == has(self.eks) && (self.provider == 'k3s') == has(self.k3s) && (self.provider == 'existing') == has(self.existing)",message="set the block matching provider (eks, k3s or existing) and no other"
-// +kubebuilder:validation:XValidation:rule="self.provider == 'existing' || has(self.aws)",message="aws.region is required unless provider is existing"
 // +kubebuilder:validation:XValidation:rule="self.provider == oldSelf.provider",message="provider cannot change after creation"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.aws) || (has(self.aws) && self.aws.region == oldSelf.aws.region)",message="aws.region cannot change after creation"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.aws) || (has(self.aws) && self.aws.accountId == oldSelf.aws.accountId)",message="aws.accountId cannot change after creation"
@@ -220,18 +184,10 @@ type ClusterSpec struct {
 	// +optional
 	Access *AccessSpec `json:"access,omitempty"`
 
-	// TTL after which the cluster is destroyed. Zero means long-lived.
-	// +optional
-	TTL *metav1.Duration `json:"ttl,omitempty"`
-
-	// +optional
+	// +kubebuilder:validation:Required
 	AWS *AWSSpec `json:"aws,omitempty"`
-	// +optional
+	// +kubebuilder:validation:Required
 	EKS *EKSSpec `json:"eks,omitempty"`
-	// +optional
-	K3s *K3sSpec `json:"k3s,omitempty"`
-	// +optional
-	Existing *ExistingSpec `json:"existing,omitempty"`
 
 	DNS DNSSpec `json:"dns"`
 
@@ -253,9 +209,6 @@ type ClusterSpec struct {
 	// custom resources: CloudNativePG, external-secrets. Default: none.
 	// +optional
 	Operators *OperatorsSpec `json:"operators,omitempty"`
-
-	// +optional
-	Limits *SandboxLimits `json:"limits,omitempty"`
 
 	// VPN runs a WireGuard server in the cluster, so laptops reach sandboxes
 	// by their real names (`k8scmdr vpn join`). Set it, even to {}, to turn
@@ -374,9 +327,6 @@ type ClusterStatus struct {
 	State string `json:"state,omitempty"`
 	// +optional
 	Sandboxes int32 `json:"sandboxes,omitempty"`
-	// EstimatedCostPerHour in USD, as a decimal string.
-	// +optional
-	EstimatedCostPerHour string `json:"estimatedCostPerHour,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -422,6 +372,8 @@ const (
 // implementation, and starts with none: the first sandbox deployed installs
 // the one its Project names, else Portus. Every sandbox's HTTPRoutes attach
 // to its Gateway "sandboxes" in k8scmdr-system.
+//
+// +kubebuilder:validation:XValidation:rule="(has(self.implementation) && self.implementation == 'portus') || !(has(self.clientCertificates) || has(self.backendClientCertificate) || has(self.public) || (has(self.portus) && (has(self.portus.aiGateway) || has(self.portus.idp))))",message="clientCertificates, backendClientCertificate, public, portus.aiGateway and portus.idp need implementation: portus"
 type GatewaySpec struct {
 	// Implementation, if set, is installed by `cluster up` before any
 	// sandbox. A cluster already running another one refuses it.
@@ -445,7 +397,7 @@ type GatewaySpec struct {
 	// BackendClientCertificate makes the Gateways present a client
 	// certificate to every backend they reach over TLS, so a backend can
 	// refuse callers that are not the gateway. Backends that ask for none
-	// ignore it. Portus only. Off when absent.
+	// ignore it. Needs implementation: portus. Off when absent.
 	// +optional
 	BackendClientCertificate *BackendClientCertificate `json:"backendClientCertificate,omitempty"`
 
@@ -453,7 +405,7 @@ type GatewaySpec struct {
 	// get a second Gateway, "public" in k8scmdr-system, behind its own
 	// internet-facing load balancer, and public DNS records. Only HTTPRoutes
 	// that attach to that Gateway are reachable from outside; everything on
-	// "sandboxes" stays private. Portus only, with TLS. Off when absent.
+	// "sandboxes" stays private. Needs implementation: portus, and TLS. Off when absent.
 	// +optional
 	Public *PublicGateway `json:"public,omitempty"`
 
@@ -494,7 +446,7 @@ type PublicHostname struct {
 // ClientCertificates is the HTTPS listener's check of client certificates.
 // It applies to every hostname on port 443, and is optional: a client
 // without a valid certificate still connects, so the app behind the route
-// decides what a certificate is needed for. Portus only, with TLS.
+// decides what a certificate is needed for. Needs implementation: portus, and TLS.
 type ClientCertificates struct {
 	// TrustBundles are the ClusterTrustBundles whose CAs the gateway
 	// trusts. k8scmdr copies them to the ConfigMap k8scmdr-client-ca in

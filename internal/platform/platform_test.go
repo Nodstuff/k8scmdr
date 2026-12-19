@@ -2,9 +2,14 @@ package platform
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 )
@@ -37,6 +42,8 @@ func TestZotListensOnTheMirrorNodePort(t *testing.T) {
 	t.Fatal("no zot component")
 }
 
+// render is the platform chart for o, after checking every document in it
+// is an object with a kind and an apiVersion.
 func render(t *testing.T, o Options) string {
 	t.Helper()
 	for _, c := range Components(o) {
@@ -44,6 +51,18 @@ func render(t *testing.T, o Options) string {
 			out, err := Render(c)
 			if err != nil {
 				t.Fatal(err)
+			}
+			dec := utilyaml.NewYAMLOrJSONDecoder(strings.NewReader(out), 4096)
+			for i := 0; ; i++ {
+				var u unstructured.Unstructured
+				if err := dec.Decode(&u.Object); errors.Is(err, io.EOF) {
+					break
+				} else if err != nil {
+					t.Fatalf("document %d: %v\n%s", i, err, out)
+				}
+				if u.Object != nil && (u.GetKind() == "" || u.GetAPIVersion() == "") {
+					t.Fatalf("document %d has no kind or apiVersion: %v", i, u.Object)
+				}
 			}
 			return out
 		}

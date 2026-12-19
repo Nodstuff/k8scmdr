@@ -23,20 +23,9 @@ variable "kubernetes_version" {
 }
 
 variable "vpc_cidr" {
-  description = "CIDR for a new VPC. Ignored when vpc_id is set."
+  description = "CIDR of the VPC k8scmdr creates."
   type        = string
   default     = "10.60.0.0/16"
-}
-
-variable "vpc_id" {
-  description = "Existing VPC to use instead of creating one. Not supported yet."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = var.vpc_id == ""
-    error_message = "Using an existing VPC is not supported yet; set network.create: true."
-  }
 }
 
 variable "node_groups" {

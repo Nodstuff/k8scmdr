@@ -301,6 +301,10 @@ spec:
 - **Envoy:** its chart's own CRDs, unless `api` is set.
 - `core.dex` serves Dex through the gateway, so a cluster listing it needs
   `gateway.implementation`.
+- `clientCertificates`, `backendClientCertificate`, `public`,
+  `portus.aiGateway` and `portus.idp` need `implementation: portus`, so
+  `cluster up` installs them rather than whichever gateway the first sandbox
+  picks. `validate` refuses them without it.
 - Sandbox names resolve to a Service named `k8scmdr-gateway`, from the VPN,
   pods and `connect` alike: Envoy's own (EnvoyProxy fixes its name), or for
   Portus one the platform chart creates over its dataplane pods, since

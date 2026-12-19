@@ -71,9 +71,6 @@ func TestBackendClientCertificateOnBothGateways(t *testing.T) {
 	if strings.Contains(out, "backend:") || strings.Contains(out, "gateway-client") {
 		t.Error("a backend certificate without spec.gateway.backendClientCertificate")
 	}
-	if err := GatewayFor(c, v1alpha1.GatewayEnvoy).validate(); err == nil {
-		t.Error("backendClientCertificate accepted on Envoy")
-	}
 }
 
 func caSecret(pem string) *corev1.Secret {

@@ -12,7 +12,7 @@ spec:
     cluster: dev-euw2
   ttl: 72h
   core:
-    postgres: { mode: tenant, data: seed }
+    postgres: { mode: tenant }
   build:
     - name: podinfo
       repositoryKey: image.repository
