@@ -48,50 +48,66 @@ func (r Row) Phase() string {
 	}
 }
 
-// List returns every sandbox on the cluster.
+// List returns every sandbox on the cluster. It makes three requests
+// however many sandboxes there are: their namespaces, every pod, and every
+// sandbox record, each across the cluster.
 func List(ctx context.Context, e *Env) ([]Row, error) {
-	nss, err := e.Core.Kube.CoreV1().Namespaces().List(ctx, metav1.ListOptions{LabelSelector: LabelSandbox})
+	k := e.Core.Kube.CoreV1()
+	nss, err := k.Namespaces().List(ctx, metav1.ListOptions{LabelSelector: LabelSandbox})
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]Row, len(nss.Items))
-	var wg sync.WaitGroup
-	for i, ns := range nss.Items {
-		if !IsSandbox(&ns) {
+	var rows []Row
+	at := map[string]int{} // namespace → its row
+	for i := range nss.Items {
+		ns := &nss.Items[i]
+		// Namespaces that only carry a sandbox's label are not sandboxes.
+		if !IsSandbox(ns) {
 			continue
 		}
-		rows[i] = Row{
+		at[ns.Name] = len(rows)
+		rows = append(rows, Row{
 			Name: ns.Labels[LabelSandbox], Project: ns.Labels[LabelProject], Owner: ns.Labels[LabelOwner],
 			Created: ns.CreationTimestamp.Time, Terminating: ns.Status.Phase == corev1.NamespaceTerminating,
-			ExpiresAt: ExpiresAt(&ns),
-		}
-		wg.Go(func() {
-			r := &rows[i]
-			if rec, err := Get(ctx, e, r.Name); err == nil {
-				r.DeployedAt = rec.DeployedAt
-			}
-			st, err := Status(ctx, e, r.Name)
-			if err != nil {
-				r.Problem = err.Error()
-				return
-			}
-			for _, p := range st.Pods {
-				if p.Job {
-					continue
-				}
-				r.Total++
-				if p.Ready {
-					r.Ready++
-				}
-				if p.Problem != "" && r.Problem == "" {
-					r.Problem = p.Name + ": " + p.Problem
-				}
-			}
+			ExpiresAt: ExpiresAt(ns),
 		})
 	}
-	wg.Wait()
-	// Namespaces that only carry a sandbox's label are not sandboxes.
-	rows = slices.DeleteFunc(rows, func(r Row) bool { return r.Name == "" })
+	if len(rows) == 0 {
+		return rows, nil
+	}
+	recs, err := k.Secrets("").List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=" + RecordName})
+	if err != nil {
+		return nil, err
+	}
+	for _, sec := range recs.Items {
+		if i, ok := at[sec.Namespace]; ok && sec.Name == RecordName {
+			if t, err := time.Parse(time.RFC3339, string(sec.Data["deployedAt"])); err == nil {
+				rows[i].DeployedAt = t
+			}
+		}
+	}
+	pods, err := k.Pods("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(pods.Items, func(i, j int) bool { return pods.Items[i].Name < pods.Items[j].Name })
+	for _, p := range pods.Items {
+		i, ok := at[p.Namespace]
+		if !ok {
+			continue
+		}
+		ps, r := podState(p), &rows[i]
+		if ps.Job {
+			continue
+		}
+		r.Total++
+		if ps.Ready {
+			r.Ready++
+		}
+		if ps.Problem != "" && r.Problem == "" {
+			r.Problem = ps.Name + ": " + ps.Problem
+		}
+	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
 	return rows, nil
 }

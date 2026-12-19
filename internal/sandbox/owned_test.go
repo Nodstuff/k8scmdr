@@ -389,6 +389,46 @@ func TestListShowsOnlySandboxes(t *testing.T) {
 	}
 }
 
+func TestListCountsEachSandboxsPodsInThreeRequests(t *testing.T) {
+	f := newFixture(t, "alice", Record{Release: "demo", DeployedAt: t0}, clusterNamespaces()...)
+	pod := func(ns, name string, ready bool, waiting string) *corev1.Pod {
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
+		if ready {
+			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		}
+		if waiting != "" {
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: waiting}}}}
+		}
+		return p
+	}
+	for _, p := range []*corev1.Pod{
+		pod("sbx-app", "api-0", true, ""), pod("sbx-app", "web-0", false, "CrashLoopBackOff"),
+		pod("sbx-other", "db-0", true, ""), pod("app-one", "stray-0", false, "ImagePullBackOff"),
+	} {
+		if _, err := f.k.CoreV1().Pods(p.Namespace).Create(context.Background(), p, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.k.ClearActions()
+	rows, err := List(context.Background(), f.e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.k.Actions()); n != 3 {
+		t.Errorf("%d requests, want 3 however many sandboxes there are", n)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	app, other := rows[0], rows[1]
+	if app.Ready != 1 || app.Total != 2 || app.Problem != "web-0: CrashLoopBackOff" || !app.DeployedAt.Equal(t0) {
+		t.Errorf("app = %+v", app)
+	}
+	if other.Ready != 1 || other.Total != 1 || other.Problem != "" || !other.DeployedAt.IsZero() {
+		t.Errorf("other = %+v (a pod outside the sandbox's namespace must not count)", other)
+	}
+}
+
 func TestRecordKeepsClusterScoped(t *testing.T) {
 	f := newFixture(t, "alice", Record{Release: "demo", ClusterScoped: []ClusterObject{{APIVersion: "v1", Kind: "ClusterRole", Name: "x"}}}, ownNS())
 	rec, err := Get(context.Background(), f.e, "app")
