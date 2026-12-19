@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -21,5 +25,28 @@ func TestClusterNamesSkipsOtherKubeconfigsOfACluster(t *testing.T) {
 	}
 	if got := clusterNames(); !slices.Equal(got, []string{"dev", "prod"}) {
 		t.Fatalf("clusterNames = %v, want [dev prod]", got)
+	}
+}
+
+func TestRenderWithoutSourceKeepsTheChartsImages(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	cat, err := filepath.Abs("../../internal/project/testdata/catalogue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart := filepath.Join(filepath.Dir(cat), "chart")
+	for _, tc := range []struct {
+		source string
+		pushed bool
+	}{{"", false}, {chart, true}} {
+		var out bytes.Buffer
+		o := renderOpts{project: "demo", name: "pr-1", catalogues: []string{cat}, source: tc.source, output: "values"}
+		if err := runRender(context.Background(), &out, io.Discard, o); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(out.String(), "/pr-1/demo"); got != tc.pushed {
+			t.Errorf("source %q: values name a pushed image = %v, want %v:\n%s", tc.source, got, tc.pushed, out.String())
+		}
 	}
 }

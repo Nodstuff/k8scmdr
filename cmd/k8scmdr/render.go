@@ -196,6 +196,9 @@ func runRender(ctx context.Context, stdout, stderr io.Writer, o renderOpts) erro
 		if err != nil {
 			return err
 		}
+		if o.source == "" {
+			s.Spec.Build = nil
+		}
 		in.Sandbox = s
 	}
 
@@ -279,7 +282,8 @@ func readSandbox(path string) (*v1alpha1.Sandbox, error) {
 }
 
 // sandboxFor builds the Sandbox that --project and its flags describe. It
-// builds every image that is not owned by an add-on left off.
+// builds every image that is not owned by an add-on left off; callers drop
+// the builds when there is no --source, so the chart's own images run.
 func sandboxFor(o renderOpts, e *project.Entry) (*v1alpha1.Sandbox, error) {
 	p := e.Project
 	s := &v1alpha1.Sandbox{

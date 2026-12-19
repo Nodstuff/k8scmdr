@@ -98,8 +98,9 @@ func newUp() *cobra.Command {
 		Short: "Create or update a sandbox and print its URLs",
 		Long: "Creates the sandbox's namespace and its tenant on the cluster's core, builds\n" +
 			"its images from your checkout and pushes them to the cluster's registry, then\n" +
-			"installs the chart and waits until it is ready. Running it again deploys\n" +
-			"again with the same passwords and tenant.",
+			"installs the chart and waits until it is ready. With --project and no\n" +
+			"--source, nothing is built and the chart's own images run. Running it again\n" +
+			"deploys again with the same passwords and tenant.",
 		Example: "  k8scmdr up --project myapp --source ~/src/myapp --addon ui\n" +
 			"  k8scmdr up -f sandbox.yaml",
 		Args: cobra.NoArgs,
@@ -182,6 +183,9 @@ func upWith(ctx context.Context, e *sandbox.Env, o upOpts, s *v1alpha1.Sandbox, 
 		}
 		if s, err = sandboxFor(o.renderOpts, proj); err != nil {
 			return nil, nil, err
+		}
+		if o.source == "" && !o.noBuild {
+			s.Spec.Build = nil
 		}
 		s.APIVersion, s.Kind = v1alpha1.GroupVersion.String(), "Sandbox"
 	}

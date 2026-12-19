@@ -556,8 +556,9 @@ k8scmdr tenant ls -c dev
 
 Creates the sandbox's namespace and its tenant on the cluster's core, builds
 its images from your checkout and pushes them to the cluster's registry, then
-installs the chart and waits until it is ready. Running it again deploys
-again with the same passwords and tenant.
+installs the chart and waits until it is ready. With --project and no
+--source, nothing is built and the chart's own images run. Running it again
+deploys again with the same passwords and tenant.
 
 ```text
 k8scmdr up (-f SANDBOX | --project NAME) [-c CLUSTER] [flags]
