@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 	"github.com/Nodstuff/k8scmdr/internal/cluster"
@@ -66,7 +67,7 @@ func ensureGateway(ctx context.Context, e *sandbox.Env, proj *project.Entry, cho
 		return err
 	}
 	c := e.Core.Cluster
-	if err := cluster.CheckVersion(c, buildVersion()); err != nil {
+	if err := checkGatewayVersion(ctx, e.Core.Kube, c); err != nil {
 		return err
 	}
 	impl, installed, err := f.EnsureGateway(ctx, c, e.Core.Helm.Kubeconfig, want)
@@ -83,6 +84,20 @@ func ensureGateway(ctx context.Context, e *sandbox.Env, proj *project.Entry, cho
 	}
 	e.Scope = scope
 	return nil
+}
+
+// checkGatewayVersion refuses an older k8scmdr installing a gateway, and with
+// it the platform chart, on c. A cluster that runs a gateway already gets
+// no install, so any version may go on.
+func checkGatewayVersion(ctx context.Context, k kubernetes.Interface, c *v1alpha1.Cluster) error {
+	installed, err := platform.InstalledGateway(ctx, k)
+	if err != nil {
+		return fmt.Errorf("cluster %s: %w", c.Name, err)
+	}
+	if installed != "" {
+		return nil
+	}
+	return cluster.CheckVersion(c, buildVersion())
 }
 
 func clusterGatewayCmd() *cobra.Command {
@@ -122,7 +137,7 @@ which one the cluster runs. A cluster runs one: it refuses the other.`,
 			if err != nil {
 				return err
 			}
-			if err := cluster.CheckVersion(ce.Cluster, buildVersion()); err != nil {
+			if err := checkGatewayVersion(ctx, ce.Kube, ce.Cluster); err != nil {
 				return err
 			}
 			impl, installed, err := f.EnsureGateway(ctx, ce.Cluster, ce.Helm.Kubeconfig, v1alpha1.GatewayImplementation(args[1]))

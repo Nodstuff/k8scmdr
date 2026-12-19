@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
@@ -36,10 +37,13 @@ func CheckVersion(c *v1alpha1.Cluster, running string) error {
 	if run == "" {
 		return fmt.Errorf("cluster %s was last changed by k8scmdr %s, and this k8scmdr (%q) has no version to compare with it; use a release of k8scmdr, or build it with `make build` in a git checkout", c.Name, wrote, running)
 	}
-	if semver.Compare(wrote, run) > 0 {
-		return fmt.Errorf("cluster %s was last changed by k8scmdr %s, which is newer than this one (%s); upgrade k8scmdr to %s or later before changing it", c.Name, wrote, run, wrote)
+	if semver.Compare(wrote, run) <= 0 {
+		return nil
 	}
-	return nil
+	if module.IsPseudoVersion(wrote) || semver.Build(wrote) != "" {
+		return fmt.Errorf("cluster %s was last changed by a development build of k8scmdr (%s), which is newer than this one (%s); use a build from that commit or later, or the first release after it, before changing it", c.Name, wrote, run)
+	}
+	return fmt.Errorf("cluster %s was last changed by k8scmdr %s, which is newer than this one (%s); upgrade k8scmdr to %s or later before changing it", c.Name, wrote, run, wrote)
 }
 
 func (m *Manager) checkVersion(c *v1alpha1.Cluster) error {

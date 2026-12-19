@@ -293,6 +293,8 @@ func TestCheckVersion(t *testing.T) {
 		{"v0.1.10-0.20261219120000-abcdef123456", "0.1.10", ""},
 		{"v0.1.10", "v0.1.10-0.20261219120000-abcdef123456+dirty", "upgrade k8scmdr to v0.1.10"},
 		{"v0.2.0", "0.1.9", "upgrade k8scmdr to v0.2.0"},
+		{"v0.1.10-0.20261219120000-abcdef123456+dirty", "0.1.9", "development build"},
+		{"v0.1.10-0.20261219120000-abcdef123456", "0.1.9", "development build"},
 		{"v0.2.0", "dev", "has no version"},
 	} {
 		c := eksCluster()
