@@ -23,6 +23,14 @@ type fakeRunner struct {
 	backends           []infra.Backend
 	applyErr           error
 	destroyErr         error
+	// out is added to the outputs every apply returns.
+	out map[string]string
+	// attrs is the state Attribute reads, by address then attribute.
+	attrs map[string]map[string]string
+}
+
+func (f *fakeRunner) Attribute(_ context.Context, _ map[string]any, address, attribute string) (string, error) {
+	return f.attrs[address][attribute], nil
 }
 
 func (f *fakeRunner) Apply(_ context.Context, vars map[string]any) (map[string]string, error) {
@@ -30,7 +38,9 @@ func (f *fakeRunner) Apply(_ context.Context, vars map[string]any) (map[string]s
 	if f.applyErr != nil {
 		return nil, f.applyErr
 	}
-	return map[string]string{"cluster_endpoint": "https://abc.eks.amazonaws.com", "cluster_ca": "Q0E="}, nil
+	out := map[string]string{"cluster_endpoint": "https://abc.eks.amazonaws.com", "cluster_ca": "Q0E="}
+	maps.Copy(out, f.out)
+	return out, nil
 }
 
 func (f *fakeRunner) Destroy(_ context.Context, vars map[string]any) error {
@@ -74,6 +84,74 @@ func eksCluster() *v1alpha1.Cluster {
 		DNS: v1alpha1.DNSSpec{Zone: "sbx.example.com"},
 	}
 	return c
+}
+
+// The admin role and add-on versions an apply settles are passed back to
+// every later apply, whoever runs it; a Kubernetes version change lets the
+// add-ons move again.
+func TestUpKeepsAdminRoleAndAddonVersions(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	const admin = "arn:aws:iam::123456789012:role/first"
+	run.out = map[string]string{
+		"admin_role":     admin,
+		"addon_versions": `{"coredns":"v1.2.0-eksbuild.1","kube-proxy":"v1.35.0-eksbuild.2"}`,
+	}
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	if v := run.applied[0]; v["admin_role"] != "" || len(v["addon_versions"].(map[string]string)) != 0 {
+		t.Fatalf("first apply: admin_role %v, addon_versions %v; want both empty", v["admin_role"], v["addon_versions"])
+	}
+
+	// Another role runs the next applies; its outputs would name itself.
+	run.out = map[string]string{"admin_role": "arn:aws:iam::123456789012:role/second"}
+	if _, err := m.Up(ctx, eksCluster()); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"coredns": "v1.2.0-eksbuild.1", "kube-proxy": "v1.35.0-eksbuild.2"}
+	if v := run.applied[1]; v["admin_role"] != admin || !maps.Equal(v["addon_versions"].(map[string]string), want) {
+		t.Fatalf("second apply: admin_role %v, addon_versions %v; want %s, %v", v["admin_role"], v["addon_versions"], admin, want)
+	}
+
+	next := eksCluster()
+	next.Spec.EKS.Version = "1.36"
+	if _, err := m.Up(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if v := run.applied[2]; v["admin_role"] != admin || len(v["addon_versions"].(map[string]string)) != 0 {
+		t.Fatalf("version change: admin_role %v, addon_versions %v; want %s and none", v["admin_role"], v["addon_versions"], admin)
+	}
+	rec, err := store.Get(ctx, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Annotations[AnnotationAdminRole] != admin {
+		t.Errorf("recorded admin role = %q, want %q", rec.Annotations[AnnotationAdminRole], admin)
+	}
+}
+
+// A cluster whose record names no admin role keeps the one its access entry
+// already has, even when the apply fails, rather than passing to the caller.
+func TestUpPinsAdminRoleFromState(t *testing.T) {
+	ctx := context.Background()
+	m, run, store := newManager(t, "203.0.113.7")
+	const creator = "arn:aws:iam::123456789012:role/creator"
+	run.attrs = map[string]map[string]string{adminEntry: {"principal_arn": creator}}
+	run.applyErr = errors.New("boom")
+	if _, err := m.Up(ctx, eksCluster()); err == nil {
+		t.Fatal("want the apply's error")
+	}
+	if v := run.applied[0]["admin_role"]; v != creator {
+		t.Errorf("apply admin_role = %v, want %s", v, creator)
+	}
+	rec, err := store.Get(ctx, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Annotations[AnnotationAdminRole] != creator {
+		t.Errorf("recorded admin role = %q, want %q", rec.Annotations[AnnotationAdminRole], creator)
+	}
 }
 
 func TestUpRecordsAndApplies(t *testing.T) {

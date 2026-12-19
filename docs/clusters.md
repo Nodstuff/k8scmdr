@@ -86,6 +86,13 @@ A cluster keeps out of the way of whatever else lives in the account:
   through.
 - k8scmdr always creates its own VPC; it never adopts an existing one.
 
+Some defaults keep a dev cluster cheap:
+
+- The control plane logs only its audit log to CloudWatch (who changed
+  what, on a cluster several people share), kept for 7 days.
+- Nodes reach S3, and with it ECR's image layers, through a VPC gateway
+  endpoint rather than the NAT gateway, which charges per GB.
+
 The kubeconfig holds no credential: it gets tokens from `aws eks get-token`.
 
 ### The API endpoint
@@ -120,8 +127,15 @@ it.
 Raise `spec.eks.version` one minor version at a time (EKS refuses to skip one)
 and run `cluster up`. Terraform upgrades the control plane in place, then
 replaces the nodes with the new version's AMI and moves the EKS add-ons to
-versions that support it; the platform is reinstalled at the end. Each step
+the newest versions for it; the platform is reinstalled at the end. Each step
 takes about 15 minutes.
+
+Otherwise the add-ons (CoreDNS, kube-proxy, the VPC CNI, the Pod Identity
+agent, the EBS CSI driver) stay where they are. The first apply takes the
+newest version of each and k8scmdr records them in the cluster's
+`k8scmdr.dev/addon-versions` annotation; every later `cluster up` passes
+them back, so an unrelated change never restarts an add-on. A version
+change clears them. CoreDNS updates keep k8scmdr's block in its Corefile.
 
 With one node (`min: 1`), everything moves to the new node at once, the VPN
 server included, so sandboxes and the tunnel are unreachable for about four

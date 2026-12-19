@@ -7,6 +7,7 @@ package cluster
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +37,16 @@ const AnnotationAPIAllowlist = "k8scmdr.dev/api-allowlist"
 // AnnotationPublicAPI is "closed" once the public API endpoint is closed
 // and the API is reached only through the cluster's VPN.
 const AnnotationPublicAPI = "k8scmdr.dev/public-api"
+
+// AnnotationAdminRole is the IAM role ARN with the cluster's admin access
+// entry: whoever ran the apply that made the entry. Later applies keep it,
+// whoever runs them.
+const AnnotationAdminRole = "k8scmdr.dev/admin-role"
+
+// AnnotationAddonVersions holds the EKS add-on versions as comma-separated
+// name=version pairs. Applies keep them; a change of spec.eks.version clears
+// them, so the add-ons move to the newest versions for the new Kubernetes.
+const AnnotationAddonVersions = "k8scmdr.dev/addon-versions"
 
 // Manager runs cluster lifecycles.
 type Manager struct {
@@ -172,6 +183,9 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 		c.Annotations = mergeAnnotations(prev.Annotations, c.Annotations)
 		c.Status = *prev.Status.DeepCopy()
 		c.ResourceVersion = prev.ResourceVersion
+		if prev.Spec.EKS == nil || prev.Spec.EKS.Version != c.Spec.EKS.Version {
+			delete(c.Annotations, AnnotationAddonVersions)
+		}
 	}
 
 	if c.Spec.Owner == "" {
@@ -239,6 +253,9 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 		}
 	}
 
+	if err := m.pinAdminRole(ctx, c); err != nil {
+		return nil, err
+	}
 	c.Status.Phase = "Provisioning"
 	c.Status.State = m.Store.Location(c.Name)
 	c.Status.Registry = registryHost(c)
@@ -247,6 +264,10 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 	if prev != nil {
 		rec = prev.DeepCopy()
 		rec.Status = *c.Status.DeepCopy()
+		// The admin role pinned from state is kept even if this apply fails.
+		if r := c.Annotations[AnnotationAdminRole]; r != "" {
+			metav1.SetMetaDataAnnotation(&rec.ObjectMeta, AnnotationAdminRole, r)
+		}
 	}
 	if err := m.put(ctx, rec); err != nil {
 		return nil, err
@@ -261,6 +282,9 @@ func (m *Manager) Up(ctx context.Context, spec *v1alpha1.Cluster) (*v1alpha1.Clu
 	out, err := m.runner(c.Name).Apply(ctx, Vars(c))
 	if err != nil {
 		return rec, m.fail(ctx, rec, "ApplyFailed", err)
+	}
+	if err := recordApplied(c, out); err != nil {
+		return c, m.fail(ctx, c, "RecordFailed", err)
 	}
 
 	eksName := out["cluster_name"]
@@ -315,10 +339,17 @@ func (m *Manager) ClosePublicAPI(ctx context.Context, name string) error {
 		c.Annotations = map[string]string{}
 	}
 	c.Annotations[AnnotationPublicAPI] = "closed"
+	if err := m.pinAdminRole(ctx, c); err != nil {
+		return err
+	}
 	fmt.Fprintf(m.log(), "→ closing %s's public API endpoint; it is reached through the VPN from now on (EKS takes a few minutes)\n", name)
 	start := m.now()
-	if _, err := m.runner(name).Apply(ctx, Vars(c)); err != nil {
+	out, err := m.runner(name).Apply(ctx, Vars(c))
+	if err != nil {
 		return fmt.Errorf("closing the public API endpoint: %w", err)
+	}
+	if err := recordApplied(c, out); err != nil {
+		return err
 	}
 	if err := m.put(ctx, c); err != nil {
 		return err
@@ -527,12 +558,70 @@ func Vars(c *v1alpha1.Cluster) map[string]any {
 		"endpoint_public_access_cidrs": allow,
 		"endpoint_public_access":       c.Annotations[AnnotationPublicAPI] != "closed",
 		"access_roles":                 accessRoles(c),
+		"admin_role":                   c.Annotations[AnnotationAdminRole],
+		"addon_versions":               addonVersions(c.Annotations[AnnotationAddonVersions]),
 		"registry_host":                registryHost(c),
 		"owner":                        c.Spec.Owner,
 		"hosted_zone_id":               c.Status.HostedZoneID,
 		"external_secrets":             c.Spec.Operators != nil && c.Spec.Operators.ExternalSecrets != nil,
 		"pod_identities":               podIdentities(c.Spec.EKS.PodIdentities),
 	}
+}
+
+// adminEntry is the module's admin access entry in Terraform state.
+const adminEntry = `module.eks.aws_eks_access_entry.this["cluster_creator"]`
+
+// pinAdminRole records, for a cluster whose record names no admin role, the
+// role its admin access entry already has: a cluster made before the role was
+// recorded, or one whose first apply failed after making the entry. Without
+// it the next apply would move the entry to whoever runs it. No entry yet
+// leaves the record empty, so the next apply makes it for its caller.
+func (m *Manager) pinAdminRole(ctx context.Context, c *v1alpha1.Cluster) error {
+	if c.Annotations[AnnotationAdminRole] != "" {
+		return nil
+	}
+	r, err := m.runner(c.Name).Attribute(ctx, Vars(c), adminEntry, "principal_arn")
+	if err != nil {
+		return fmt.Errorf("reading the cluster's admin role from Terraform state: %w; or set metadata.annotations %s in the cluster file", err, AnnotationAdminRole)
+	}
+	if r != "" {
+		c.Annotations[AnnotationAdminRole] = r
+	}
+	return nil
+}
+
+// recordApplied keeps what an apply settled that later applies must not
+// change: the admin role and the add-on versions.
+func recordApplied(c *v1alpha1.Cluster, out map[string]string) error {
+	if c.Annotations == nil {
+		c.Annotations = map[string]string{}
+	}
+	if r := out["admin_role"]; r != "" && c.Annotations[AnnotationAdminRole] == "" {
+		c.Annotations[AnnotationAdminRole] = r
+	}
+	if raw := out["addon_versions"]; raw != "" {
+		var vs map[string]string
+		if err := json.Unmarshal([]byte(raw), &vs); err != nil {
+			return fmt.Errorf("reading terraform output addon_versions %q: %w", raw, err)
+		}
+		pairs := make([]string, 0, len(vs))
+		for name, v := range vs {
+			pairs = append(pairs, name+"="+v)
+		}
+		slices.Sort(pairs)
+		c.Annotations[AnnotationAddonVersions] = strings.Join(pairs, ",")
+	}
+	return nil
+}
+
+func addonVersions(s string) map[string]string {
+	out := map[string]string{}
+	for _, p := range strings.Split(s, ",") {
+		if name, v, ok := strings.Cut(strings.TrimSpace(p), "="); ok && name != "" && v != "" {
+			out[name] = v
+		}
+	}
+	return out
 }
 
 func podIdentities(ps []v1alpha1.PodIdentity) []map[string]any {

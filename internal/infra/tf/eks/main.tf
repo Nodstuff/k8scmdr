@@ -15,6 +15,20 @@ locals {
     "k8scmdr.dev/managed" = "true"
   })
 
+  # The cluster's admin: the role recorded for it, or on its first apply
+  # the role running that apply. k8scmdr records it from the admin_role
+  # output.
+  admin_role = var.admin_role != "" ? var.admin_role : data.aws_iam_session_context.current.issuer_arn
+  admin_entry = {
+    principal_arn = local.admin_role
+    policy_associations = {
+      admin = {
+        policy_arn   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+        access_scope = { type = "cluster" }
+      }
+    }
+  }
+
   azs = slice(data.aws_availability_zones.available.names, 0, 2)
 
   # Node bootstrap, merged by nodeadm into its defaults:
@@ -44,6 +58,14 @@ locals {
   SH
 }
 
+data "aws_caller_identity" "current" {}
+
+# The IAM role behind the caller's session (an assumed-role ARN names a
+# session, which an access entry cannot use).
+data "aws_iam_session_context" "current" {
+  arn = data.aws_caller_identity.current.arn
+}
+
 data "aws_availability_zones" "available" {
   state = "available"
 }
@@ -67,6 +89,15 @@ module "vpc" {
   private_subnet_tags = { "kubernetes.io/role/internal-elb" = 1 }
 }
 
+# Image layers (ECR serves them from S3) and other S3 traffic from the
+# nodes skip the NAT gateway, which charges per GB.
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = module.vpc.vpc_id
+  service_name      = "com.amazonaws.${var.region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = module.vpc.private_route_table_ids
+}
+
 module "eks" {
   source  = "terraform-aws-modules/eks/aws"
   version = "~> 21.0"
@@ -83,38 +114,54 @@ module "eks" {
   endpoint_public_access       = var.endpoint_public_access
   endpoint_public_access_cidrs = var.endpoint_public_access_cidrs
 
-  # Whoever runs `k8scmdr cluster up` gets cluster-admin.
-  enable_cluster_creator_admin_permissions = true
+  # The admin entry, like the KMS key's administrators, is admin_role, not
+  # whoever runs this apply, so another person's `cluster up` cannot take it
+  # over. It keeps the module's "cluster_creator" key, where k8scmdr reads
+  # the role of a cluster made before admin_role existed.
+  enable_cluster_creator_admin_permissions = false
+  kms_key_administrators                   = [local.admin_role]
 
   # spec.access.roles: more IAM roles, such as CI's, as cluster-admin.
   # Which sandboxes each may change is the ownership policy's business.
-  access_entries = {
-    for arn in var.access_roles : arn => {
-      principal_arn = arn
-      policy_associations = {
-        admin = {
-          policy_arn   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
-          access_scope = { type = "cluster" }
-        }
-      }
-    }
-  }
+  # EKS allows one entry per principal, so the admin role is not repeated.
+  access_entries = merge(
+    { cluster_creator = local.admin_entry },
+    { for arn in var.access_roles : arn => merge(local.admin_entry, { principal_arn = arn }) if arn != local.admin_role },
+  )
 
+  # The audit log alone (who changed what, on a cluster several people
+  # share), kept a week. The module's default adds the api and
+  # authenticator logs and keeps all three 90 days.
+  enabled_log_types                      = ["audit"]
+  cloudwatch_log_group_retention_in_days = 7
+
+  # Each add-on stays at the version recorded for the cluster (see
+  # addon_versions); without one the module picks the newest on every apply.
   addons = {
-    coredns    = {}
-    kube-proxy = {}
+    coredns = {
+      addon_version = lookup(var.addon_versions, "coredns", null)
+      # k8scmdr adds a block to the Corefile (platform/poddns.go); an update
+      # with the default OVERWRITE would drop it.
+      resolve_conflicts_on_update = "PRESERVE"
+    }
+    kube-proxy = { addon_version = lookup(var.addon_versions, "kube-proxy", null) }
     # Enforce NetworkPolicy (the VPC CNI's node agent; EKS runs the
     # controller). Off by default in EKS, which accepts every policy and
     # silently ignores it, so a sandbox's isolation would be fiction.
     vpc-cni = {
+      addon_version        = lookup(var.addon_versions, "vpc-cni", null)
       before_compute       = true
       configuration_values = jsonencode({ enableNetworkPolicy = "true" })
     }
-    eks-pod-identity-agent = { before_compute = true }
+    eks-pod-identity-agent = {
+      addon_version  = lookup(var.addon_versions, "eks-pod-identity-agent", null)
+      before_compute = true
+    }
 
     # Volumes for the platform (Zot) and core services. The default
     # StorageClass is gp3; volumes carry the cluster's tags.
     aws-ebs-csi-driver = {
+      addon_version = lookup(var.addon_versions, "aws-ebs-csi-driver", null)
       pod_identity_association = [{
         role_arn        = module.ebs_csi_pod_identity.iam_role_arn
         service_account = "ebs-csi-controller-sa"

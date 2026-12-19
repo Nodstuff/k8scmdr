@@ -122,6 +122,25 @@ spec:
       - arn:aws:iam::123456789012:role/github-ci
 ```
 
+The IAM role that ran the cluster's first `cluster up` keeps cluster-admin
+in EKS whoever runs `cluster up` later; k8scmdr records it in the cluster's
+`k8scmdr.dev/admin-role` annotation. Anyone else, another person's SSO role
+or CI's, reaches the API only when listed in `spec.access.roles`. A cluster
+made before k8scmdr recorded the role keeps the one its admin entry already
+has: the next `cluster up` reads it from Terraform state. To hand the
+cluster to another role, set the annotation in the file:
+
+```yaml
+metadata:
+  annotations:
+    k8scmdr.dev/admin-role: arn:aws:iam::123456789012:role/platform-admin
+```
+
+If the old or the new role is also in `spec.access.roles`, that `cluster up`
+deletes one access entry for the role and creates another in the same
+apply, in no set order, so EKS can refuse the create once with
+`ResourceInUseException`; run `cluster up` again.
+
 A person is known by their AWS session name without any `@domain`. For AWS
 SSO that is the part of your email before the `@`.
 

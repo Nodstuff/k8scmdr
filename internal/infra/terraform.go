@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-exec/tfexec"
+	tfjson "github.com/hashicorp/terraform-json"
 )
 
 //go:embed tf/eks/*.tf tf/eks/.terraform.lock.hcl
@@ -45,6 +46,9 @@ type Backend struct {
 type Runner interface {
 	Apply(ctx context.Context, vars map[string]any) (map[string]string, error)
 	Destroy(ctx context.Context, vars map[string]any) error
+	// Attribute returns a string attribute of the resource at address in
+	// the module's state, or "" when state holds no such resource.
+	Attribute(ctx context.Context, vars map[string]any, address, attribute string) (string, error)
 }
 
 // TerraformRunner runs a module with the terraform or tofu binary.
@@ -97,6 +101,46 @@ func (r *TerraformRunner) Destroy(ctx context.Context, vars map[string]any) erro
 	return nil
 }
 
+// Attribute reads the module's state; nothing it holds reaches Log.
+func (r *TerraformRunner) Attribute(ctx context.Context, vars map[string]any, address, attribute string) (string, error) {
+	tf, err := r.prepare(ctx, vars)
+	if err != nil {
+		return "", err
+	}
+	// State holds secrets, such as the VPN's keys.
+	tf.SetStdout(io.Discard)
+	st, err := tf.Show(ctx)
+	if err != nil {
+		return "", fmt.Errorf("terraform show: %w", err)
+	}
+	if st.Values == nil {
+		return "", nil
+	}
+	return findAttribute(st.Values.RootModule, address, attribute)
+}
+
+func findAttribute(mod *tfjson.StateModule, address, attribute string) (string, error) {
+	if mod == nil {
+		return "", nil
+	}
+	for _, res := range mod.Resources {
+		if res.Address != address {
+			continue
+		}
+		v, ok := res.AttributeValues[attribute].(string)
+		if !ok {
+			return "", fmt.Errorf("%s in Terraform state has no string %s", address, attribute)
+		}
+		return v, nil
+	}
+	for _, child := range mod.ChildModules {
+		if v, err := findAttribute(child, address, attribute); v != "" || err != nil {
+			return v, err
+		}
+	}
+	return "", nil
+}
+
 func (r *TerraformRunner) prepare(ctx context.Context, vars map[string]any) (*tfexec.Terraform, error) {
 	if err := Extract(r.Module, r.WorkDir); err != nil {
 		return nil, err
@@ -144,7 +188,9 @@ func (r *TerraformRunner) prepare(ctx context.Context, vars map[string]any) (*tf
 }
 
 // Extract writes an embedded module's files into dir, replacing any older
-// copy. The .terraform cache in dir is kept, so providers download once.
+// copy, and removes Terraform files the module no longer has, which
+// Terraform would otherwise still load. The .terraform cache in dir is kept,
+// so providers download once.
 func Extract(m Module, dir string) error {
 	root := path.Join("tf", string(m))
 	entries, err := fs.ReadDir(modules, root)
@@ -153,6 +199,22 @@ func Extract(m Module, dir string) error {
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	embedded := map[string]bool{}
+	for _, e := range entries {
+		embedded[e.Name()] = true
+	}
+	old, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range old {
+		name := e.Name()
+		if e.Type().IsRegular() && !embedded[name] && (strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json")) {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				return fmt.Errorf("removing %s, which this k8scmdr's module no longer has: %w", name, err)
+			}
+		}
 	}
 	for _, e := range entries {
 		data, err := modules.ReadFile(path.Join(root, e.Name()))
