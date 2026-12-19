@@ -326,8 +326,6 @@ type ClusterStatus struct {
 	// +optional
 	State string `json:"state,omitempty"`
 	// +optional
-	Sandboxes int32 `json:"sandboxes,omitempty"`
-	// +optional
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

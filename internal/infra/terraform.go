@@ -16,8 +16,10 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-exec/tfexec"
 )
@@ -58,6 +60,7 @@ type TerraformRunner struct {
 
 // Apply initialises the backend, applies the module and returns its outputs.
 func (r *TerraformRunner) Apply(ctx context.Context, vars map[string]any) (map[string]string, error) {
+	ctx = interruptible(ctx)
 	tf, err := r.prepare(ctx, vars)
 	if err != nil {
 		return nil, err
@@ -83,6 +86,7 @@ func (r *TerraformRunner) Apply(ctx context.Context, vars map[string]any) (map[s
 
 // Destroy initialises the backend and destroys everything the module made.
 func (r *TerraformRunner) Destroy(ctx context.Context, vars map[string]any) error {
+	ctx = interruptible(ctx)
 	tf, err := r.prepare(ctx, vars)
 	if err != nil {
 		return err
@@ -115,6 +119,11 @@ func (r *TerraformRunner) prepare(ctx context.Context, vars map[string]any) (*tf
 	}
 	if err := tf.SetEnv(buildEnv(os.Environ(), r.Env)); err != nil {
 		return nil, err
+	}
+	if runtime.GOOS != "windows" {
+		if err := tf.SetWaitDelay(interruptGrace); err != nil {
+			return nil, err
+		}
 	}
 	if r.Log != nil {
 		tf.SetStdout(r.Log)
@@ -155,6 +164,25 @@ func Extract(m Module, dir string) error {
 		}
 	}
 	return nil
+}
+
+// interruptGrace is how long an interrupted Terraform gets to finish the
+// operations in flight (creating or deleting an EKS cluster takes over ten
+// minutes), record them in its state and release its lock, before it is
+// killed.
+const interruptGrace = 20 * time.Minute
+
+// interruptible is the context Terraform runs under. Cancelling it makes
+// terraform-exec interrupt Terraform. On Linux terraform-exec puts
+// Terraform in its own process group, so that is how a Ctrl-C reaches it.
+// Elsewhere Terraform shares the terminal's process group and gets the
+// Ctrl-C itself; cancelling as well would interrupt it twice, which makes it
+// exit at once, leaving its state lock behind.
+func interruptible(ctx context.Context) context.Context {
+	if runtime.GOOS == "linux" {
+		return ctx
+	}
+	return context.WithoutCancel(ctx)
 }
 
 func findTerraform() (string, error) {

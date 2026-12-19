@@ -134,8 +134,13 @@ Deletes what runs in the cluster in an order that leaves no volumes or load
 balancers behind, runs `terraform destroy`, then removes the cluster's
 records from the state bucket. It asks first.
 
-It refuses while sandboxes remain, and, when the API's public endpoint is
-closed, while this machine's VPN tunnel is down. --force overrides both.
+It refuses while sandboxes remain, and when it cannot reach the cluster to
+count them and empty it, such as when the API's public endpoint is closed
+and this machine's VPN tunnel is down. --force overrides both; public DNS
+records k8scmdr made are removed even then.
+
+Ctrl-C stops Terraform gracefully; see docs/clusters.md for recovering
+from an interrupted run.
 
 ```text
 k8scmdr cluster down NAME [flags]

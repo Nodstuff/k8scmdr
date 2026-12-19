@@ -561,16 +561,26 @@ func ensureVPN(ctx context.Context, k kubernetes.Interface, v *v1alpha1.VPNSpec,
 func (f ForClusters) Teardown(ctx context.Context, c *v1alpha1.Cluster, kubeconfig string) error {
 	// Before the load balancer goes, so no name points at an address AWS
 	// may hand to someone else.
-	if len(c.Status.PublicRecords) > 0 {
-		if f.Records == nil {
-			return errors.New("no DNS client to remove spec.gateway.public's records")
-		}
-		if err := f.Records.Sync(ctx, c.Status.HostedZoneID, nil, c.Status.PublicRecords); err != nil {
-			return fmt.Errorf("public DNS records: %w", err)
-		}
-		c.Status.PublicRecords = nil
+	if err := f.RemovePublicRecords(ctx, c); err != nil {
+		return fmt.Errorf("public DNS records: %w", err)
 	}
 	return f.Installer(kubeconfig).Teardown(ctx)
+}
+
+// RemovePublicRecords deletes the public DNS records k8scmdr made for c
+// (c.Status.PublicRecords). It needs no access to the cluster.
+func (f ForClusters) RemovePublicRecords(ctx context.Context, c *v1alpha1.Cluster) error {
+	if len(c.Status.PublicRecords) == 0 {
+		return nil
+	}
+	if f.Records == nil {
+		return errors.New("no DNS client to remove spec.gateway.public's records")
+	}
+	if err := f.Records.Sync(ctx, c.Status.HostedZoneID, nil, c.Status.PublicRecords); err != nil {
+		return err
+	}
+	c.Status.PublicRecords = nil
+	return nil
 }
 
 // admins are c's admins, its owner included; sandbox.Admins is the same

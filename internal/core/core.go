@@ -269,11 +269,18 @@ func specFor(c *v1alpha1.Cluster, provider string) v1alpha1.ClusterCore {
 	return v1alpha1.ClusterCore{}
 }
 
-// Install installs or upgrades every provider the cluster lists.
+// Install installs or upgrades every provider the cluster lists, and
+// uninstalls those it no longer lists.
 func Install(ctx context.Context, e *Env) error {
 	names, err := enabled(e.Cluster)
-	if err != nil || len(names) == 0 {
+	if err != nil {
 		return err
+	}
+	if err := removeUnlisted(ctx, e, names); err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return nil
 	}
 	if err := e.ensureNamespace(ctx); err != nil {
 		return err
@@ -291,6 +298,75 @@ func Install(ctx context.Context, e *Env) error {
 		}
 	}
 	return nil
+}
+
+// removeUnlisted uninstalls the releases of providers not in keep, if
+// k8scmdr installed them, refusing while a tenant still uses one.
+func removeUnlisted(ctx context.Context, e *Env, keep []string) error {
+	for _, pv := range providers {
+		if slices.Contains(keep, pv.name) {
+			continue
+		}
+		for _, comp := range pv.p.Components(e, v1alpha1.ClusterCore{}) {
+			exists, ours, err := e.Helm.Managed(comp.Release, comp.Namespace)
+			if err != nil {
+				return fmt.Errorf("core %s: %w", pv.name, err)
+			}
+			if !exists || !ours {
+				continue
+			}
+			if err := RefuseIfTenants(ctx, e.Kube, []string{pv.name}); err != nil {
+				return err
+			}
+			fmt.Fprintf(e.Log, "core: removing %s (spec.core no longer lists %s)…\n", comp.Release, pv.name)
+			if err := e.Helm.Uninstall(ctx, comp.Release, comp.Namespace); err != nil {
+				return fmt.Errorf("core %s: %w", pv.name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// Removed lists the providers prev runs and next does not.
+func Removed(prev, next *v1alpha1.Cluster) ([]string, error) {
+	was, err := enabled(prev)
+	if err != nil {
+		return nil, err
+	}
+	now, err := enabled(next)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(was, func(p string) bool { return slices.Contains(now, p) }), nil
+}
+
+// RefuseIfTenants returns an error naming the tenants that still have
+// details on any of the providers.
+func RefuseIfTenants(ctx context.Context, k kubernetes.Interface, providers []string) error {
+	l, err := k.CoreV1().Secrets(Namespace).List(ctx, metav1.ListOptions{LabelSelector: TenantLabel})
+	if err != nil {
+		return fmt.Errorf("listing tenants: %w", err)
+	}
+	var msgs []string
+	for _, p := range providers {
+		var users []string
+		for _, s := range l.Items {
+			for key := range s.Data {
+				if strings.HasPrefix(key, p+".") {
+					users = append(users, s.Labels[TenantLabel])
+					break
+				}
+			}
+		}
+		if len(users) > 0 {
+			sort.Strings(users)
+			msgs = append(msgs, fmt.Sprintf("%s by %s", p, strings.Join(users, ", ")))
+		}
+	}
+	if len(msgs) == 0 {
+		return nil
+	}
+	return fmt.Errorf("spec.core drops core services tenants still use (%s); delete those tenants with `k8scmdr tenant delete`, or the sandboxes that own them, first", strings.Join(msgs, "; "))
 }
 
 // TenantLabel marks a tenant's record Secret.

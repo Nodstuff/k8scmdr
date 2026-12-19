@@ -15,12 +15,15 @@ import (
 )
 
 type fakeEKS struct {
-	desired  map[string]int32 // node group name → desired size
+	desired  map[string]int32 // node group name → desired size; nil: no EKS cluster
 	statuses []ekstypes.UpdateStatus
 	updates  []ekstypes.NodegroupScalingConfig
 }
 
 func (f *fakeEKS) ListNodegroups(context.Context, *eks.ListNodegroupsInput, ...func(*eks.Options)) (*eks.ListNodegroupsOutput, error) {
+	if f.desired == nil {
+		return nil, &ekstypes.ResourceNotFoundException{Message: aws.String("No cluster found for name: k8scmdr-ci.")}
+	}
 	out := &eks.ListNodegroupsOutput{}
 	for n := range f.desired {
 		out.Nodegroups = append(out.Nodegroups, n)
@@ -61,6 +64,7 @@ func TestResizeNodeGroups(t *testing.T) {
 		{"max lowered below the current size", map[string]int32{runners: 5}, 1, 3, []ekstypes.UpdateStatus{ekstypes.UpdateStatusSuccessful}, []int32{3}, ""},
 		{"already in range", map[string]int32{runners: 2}, 1, 6, nil, nil, ""},
 		{"new group, not created yet", map[string]int32{}, 4, 6, nil, nil, ""},
+		{"no EKS cluster yet: a first apply failed before it", nil, 4, 6, nil, nil, ""},
 		{"a group whose name only starts the same", map[string]int32{"runners-big-e11596d751f43956544d00caf8": 1}, 4, 6, nil, nil, ""},
 		{"the update fails", map[string]int32{runners: 1}, 4, 6, []ekstypes.UpdateStatus{ekstypes.UpdateStatusFailed}, []int32{4}, "Failed"},
 		{"the update never finishes", map[string]int32{runners: 1}, 4, 6, []ekstypes.UpdateStatus{ekstypes.UpdateStatusInProgress}, []int32{4}, "still InProgress"},

@@ -8,9 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"runtime/debug"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/mod/semver"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
@@ -25,10 +29,33 @@ import (
 var version = "dev"
 
 func main() {
-	if err := newRoot().Execute(); err != nil {
+	// Ctrl-C or SIGTERM cancels the context, so Terraform gets an interrupt
+	// and finishes writing its state and releasing its lock, and k8scmdr
+	// records why it stopped. A second Ctrl-C kills it at once.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
+	err := newRoot().ExecuteContext(ctx)
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
+}
+
+// buildVersion is this binary's version: the release's, else the one Go
+// stamps from the git checkout it was built in (such as
+// v0.1.10-0.20261219120000-abcdef123456), else "dev".
+func buildVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && semver.IsValid(bi.Main.Version) {
+		return bi.Main.Version
+	}
+	return version
 }
 
 func newRoot() *cobra.Command {
@@ -60,7 +87,7 @@ func newVersion() *cobra.Command {
 		Example: "  k8scmdr version",
 		Args:    cobra.NoArgs,
 		Run: func(cmd *cobra.Command, _ []string) {
-			fmt.Fprintln(cmd.OutOrStdout(), version)
+			fmt.Fprintln(cmd.OutOrStdout(), buildVersion())
 		},
 	}
 }
@@ -129,8 +156,9 @@ func listClusterRows(ctx context.Context) ([]tui.ClusterRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Records that cannot be read are left out; `cluster ls` names them.
 	list, err := m.List(ctx)
-	if err != nil {
+	if err != nil && !unreadable(err) {
 		return nil, err
 	}
 	rows := make([]tui.ClusterRow, 0, len(list))
