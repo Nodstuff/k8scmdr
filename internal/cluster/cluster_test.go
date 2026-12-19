@@ -375,12 +375,41 @@ func TestUpStampsAndChecksTheVersion(t *testing.T) {
 	}
 }
 
+func TestPutStampsOnlyReleases(t *testing.T) {
+	const pseudo = "v0.1.10-0.20261219120000-abcdef123456"
+	for _, tc := range []struct{ running, stamp, want string }{
+		{"0.2.0", "", "v0.2.0"},
+		{"0.2.0", "v0.1.9", "v0.2.0"},
+		{pseudo, "", ""},
+		{pseudo, "v0.1.9", "v0.1.9"},
+		{pseudo + "+dirty", "v0.1.9", "v0.1.9"},
+		{"v0.1.9+dirty", "v0.1.9", "v0.1.9"},
+		{"dev", "", ""},
+	} {
+		m, _, store := newManager(t, "203.0.113.7")
+		m.Version = tc.running
+		c := eksCluster()
+		if tc.stamp != "" {
+			c.Annotations = map[string]string{state.AnnotationWrittenBy: tc.stamp}
+		}
+		if err := m.put(context.Background(), c); err != nil {
+			t.Fatalf("%s over %q: %v", tc.running, tc.stamp, err)
+		}
+		rec, _ := store.Get(context.Background(), "dev")
+		if got := rec.Annotations[state.AnnotationWrittenBy]; got != tc.want {
+			t.Errorf("%s over %q: stamp = %q, want %q", tc.running, tc.stamp, got, tc.want)
+		}
+	}
+}
+
 func TestCheckVersion(t *testing.T) {
 	for _, tc := range []struct{ wrote, running, wantErr string }{
 		{"", "dev", ""},
 		{"v0.1.9", "0.1.9", ""},
 		{"v0.1.9", "0.2.0", ""},
 		{"v0.1.10-0.20261219120000-abcdef123456", "0.1.10", ""},
+		{"v0.1.9", "v0.1.10-0.20261219120000-abcdef123456", ""},
+		{"v0.1.9", "v0.1.9+dirty", ""},
 		{"v0.1.10", "v0.1.10-0.20261219120000-abcdef123456+dirty", "upgrade k8scmdr to v0.1.10"},
 		{"v0.2.0", "0.1.9", "upgrade k8scmdr to v0.2.0"},
 		{"v0.1.10-0.20261219120000-abcdef123456+dirty", "0.1.9", "development build"},

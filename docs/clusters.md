@@ -43,16 +43,19 @@ core service act on what the cluster is, not on what the failed run asked
 for. Every failure after Terraform has run, the platform install included,
 leaves `Degraded` with its cause.
 
-Each write records the k8scmdr version that made it. A k8scmdr older than
-that refuses to change the cluster (`cluster up`, `bootstrap`, `down`,
-closing the endpoint, installing the first gateway, including through the
-first sandbox deploy) and says which version to upgrade to, rather than drop
-what the newer one added and put its own older module and charts back. A
-development build stamps its Go version (such as
-`v0.1.10-0.20261219120000-abcdef123456`), so after one changes a cluster,
-releases older than it are refused until the next release. A build with no
+Each write by a release records its version. A k8scmdr older than that
+refuses to change the cluster (`cluster up`, `bootstrap`, `down`, closing
+the endpoint, installing the first gateway, including through the first
+sandbox deploy) and says which version to upgrade to, rather than drop what
+the newer one added and put its own older module and charts back. A
+development build (a Go pseudo-version such as
+`v0.1.10-0.20261219120000-abcdef123456`, or one ending `+dirty`) leaves the
+recorded version as it was: it may change a cluster a release no newer than
+its base last changed, and that release may change it again afterwards,
+dropping anything only the development build knows. A development build
+older than the recorded release is refused like any other. A build with no
 version (not a release, and not built with `make build` in a git checkout)
-refuses too. Commands that only read the record, and sandbox deploys on a
+refuses to change a cluster that has a recorded version. Commands that only read the record, and sandbox deploys on a
 cluster that already runs a gateway, work with any version. A field the
 record holds that this k8scmdr does not know is skipped when reading, and
 dropped by the next write, which the version check allows only for a field
