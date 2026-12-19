@@ -91,7 +91,7 @@ func TestUpRecordsAndApplies(t *testing.T) {
 		t.Errorf("backend: %+v", b)
 	}
 	v := run.applied[0]
-	if v["registry_host"] != "registry.dev.sbx.example.com" || v["vpc_cidr"] != "10.70.0.0/16" {
+	if v["registry_host"] != "registry.dev.sbx.example.com" || v["domain"] != "dev.sbx.example.com" || v["vpc_cidr"] != "10.70.0.0/16" {
 		t.Errorf("vars: %+v", v)
 	}
 	if allow := v["endpoint_public_access_cidrs"].([]string); len(allow) != 1 || allow[0] != "203.0.113.7/32" {

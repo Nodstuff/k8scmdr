@@ -91,7 +91,9 @@ type TLSOptions struct {
 	Email        string
 	HostedZoneID string
 	Region       string
-	Staging      bool
+	// Role is the IAM role the eks module makes for DNS-01.
+	Role    string
+	Staging bool
 }
 
 // Component is one Helm release.
@@ -146,6 +148,7 @@ func Components(o Options) []Component {
 			"email":        o.TLS.Email,
 			"hostedZoneID": o.TLS.HostedZoneID,
 			"region":       o.TLS.Region,
+			"role":         o.TLS.Role,
 			"staging":      o.TLS.Staging,
 		}
 	}
@@ -168,9 +171,6 @@ func Components(o Options) []Component {
 			Version:   "v1.21.3",
 			Values: map[string]any{
 				"crds": map[string]any{"enabled": true},
-				// The wildcard's Issuer is namespaced, and cert-manager gives
-				// only ClusterIssuers the pod's AWS role unless told to.
-				"extraArgs": []any{"--issuer-ambient-credentials"},
 			},
 		},
 	}, o.Operators.components(), gateway, []Component{
@@ -366,6 +366,7 @@ func (f ForClusters) install(ctx context.Context, c *v1alpha1.Cluster, kubeconfi
 			Email:        f.ACMEEmail,
 			HostedZoneID: c.Status.HostedZoneID,
 			Region:       c.Spec.AWS.Region,
+			Role:         fmt.Sprintf("arn:aws:iam::%s:role/k8scmdr-%s-acme", c.Spec.AWS.AccountID, c.Name),
 			Staging:      f.ACMEStaging,
 		}
 	}

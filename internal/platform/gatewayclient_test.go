@@ -44,7 +44,7 @@ func dig(o map[string]any, path ...string) any {
 }
 
 func TestBackendClientCertificateOnBothGateways(t *testing.T) {
-	tls := &TLSOptions{Email: "ops@example.com", HostedZoneID: "Z123", Region: "eu-west-2"}
+	tls := &TLSOptions{Email: "ops@example.com", HostedZoneID: "Z123", Region: "eu-west-2", Role: "arn:aws:iam::111122223333:role/k8scmdr-dev-acme"}
 	c := publicCluster(v1alpha1.PublicHostname{Name: "shop", Namespaces: []string{"shop"}})
 	c.Spec.Gateway.ClientCertificates = &v1alpha1.ClientCertificates{TrustBundles: []string{"a"}}
 	c.Spec.Gateway.BackendClientCertificate = &v1alpha1.BackendClientCertificate{}

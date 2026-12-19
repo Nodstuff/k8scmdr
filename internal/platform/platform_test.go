@@ -71,7 +71,7 @@ func TestPlatformChartWithTLS(t *testing.T) {
 		Cluster: "dev",
 		Zone:    "sbx.example.com",
 		Gateway: portus,
-		TLS:     &TLSOptions{Email: "ops@example.com", HostedZoneID: "Z123", Region: "eu-west-2", Staging: true},
+		TLS:     &TLSOptions{Email: "ops@example.com", HostedZoneID: "Z123", Region: "eu-west-2", Role: "arn:aws:iam::111122223333:role/k8scmdr-dev-acme", Staging: true},
 	})
 	for _, want := range []string{
 		"kind: Certificate",
@@ -79,10 +79,18 @@ func TestPlatformChartWithTLS(t *testing.T) {
 		"protocol: HTTPS",
 		"acme-staging-v02",
 		`hostedZoneID: "Z123"`,
+		`role: "arn:aws:iam::111122223333:role/k8scmdr-dev-acme"`,
+		"serviceAccountRef:\n                  name: k8scmdr-acme",
+		"resources: [serviceaccounts/token]\n    resourceNames: [k8scmdr-acme]",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	// cert-manager has no AWS role of its own, and must not hand one to
+	// every namespace's Issuers.
+	if v := Components(Options{})[0].Values; v["extraArgs"] != nil {
+		t.Errorf("cert-manager extraArgs = %v", v["extraArgs"])
 	}
 }
 

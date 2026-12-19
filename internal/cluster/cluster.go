@@ -415,6 +415,7 @@ func Vars(c *v1alpha1.Cluster) map[string]any {
 		"endpoint_public_access":       c.Annotations[AnnotationPublicAPI] != "closed",
 		"access_roles":                 accessRoles(c),
 		"registry_host":                registryHost(c),
+		"domain":                       c.Name + "." + c.Spec.DNS.Zone,
 		"owner":                        c.Spec.Owner,
 		"hosted_zone_id":               c.Status.HostedZoneID,
 		"external_secrets":             c.Spec.Operators != nil && c.Spec.Operators.ExternalSecrets != nil,
