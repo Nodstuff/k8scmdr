@@ -38,7 +38,8 @@ Project. Without `--source`, nothing is built and the chart's own images run.
    waits for the Deployments and StatefulSets itself, 20 minutes in all. It
    does not use `--wait`, which runs post-install hooks only once the
    workloads are ready: a chart whose pods wait on a post-install migration
-   would never come up.
+   would never come up. Once it is ready, the images earlier deploys
+   pushed that this one no longer runs are deleted from the registry.
 
 What a deploy generates (`{{ random }}` values, image tags, the spec) is kept
 in the Secret `k8scmdr-sandbox` in the namespace, so running `up` or

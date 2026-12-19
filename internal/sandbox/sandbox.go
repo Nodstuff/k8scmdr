@@ -262,6 +262,12 @@ func Deploy(ctx context.Context, e *Env, o Options) (*Result, error) {
 	} else {
 		e.logf("  could not restart the ttl: %v\n", err)
 	}
+	// Every deploy pushes new tags, and the registry's volume is fixed.
+	if !maps.Equal(prev.Images, images) {
+		if err := pruneImages(ctx, e, prev.Images, images); err != nil {
+			e.logf("  could not delete the images this deploy replaced: %v\n", err)
+		}
+	}
 	res := &Result{Namespace: ns, Release: plan.Release, URLs: urls, Images: images, ExpiresAt: expires}
 	if slices.Contains(needs.Tenant.Providers, "dex") {
 		if email, pw, err := core.DexAdmin(ctx, e.Core); err == nil {
