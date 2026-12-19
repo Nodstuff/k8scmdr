@@ -304,7 +304,7 @@ func TestYoursComesFromTheClusterNotTheOSUser(t *testing.T) {
 }
 
 func TestListLoadsDoNotOverlap(t *testing.T) {
-	var m tea.Model = start(t, fakeBackend())
+	m := start(t, fakeBackend())
 	first := m.(Model).loadRows()
 	if first == nil {
 		t.Fatal("no load once the last one finished")

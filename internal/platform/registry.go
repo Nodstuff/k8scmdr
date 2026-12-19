@@ -121,7 +121,7 @@ func putRegistryLogin(ctx context.Context, k kubernetes.Interface, ns, name stri
 		return err
 	}
 	if dst.Labels[registryCopyLabel] != "true" {
-		return fmt.Errorf("Secret %s exists and k8scmdr did not create it; delete it to have k8scmdr copy the login", name)
+		return fmt.Errorf("secret %s exists and k8scmdr did not create it; delete it to have k8scmdr copy the login", name)
 	}
 	if maps.EqualFunc(dst.Data, login, func(a, b []byte) bool { return string(a) == string(b) }) {
 		return nil

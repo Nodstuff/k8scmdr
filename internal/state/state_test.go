@@ -60,7 +60,7 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("ETag", f.tags[key])
-		io.WriteString(w, body)
+		_, _ = io.WriteString(w, body)
 	case r.Method == http.MethodPut:
 		_, exists := f.objs[key]
 		if m := r.Header.Get("If-Match"); m != "" && m != f.tags[key] || r.Header.Get("If-None-Match") == "*" && exists {
