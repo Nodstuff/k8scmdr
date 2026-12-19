@@ -153,6 +153,17 @@ func (g GatewayOptions) validate() error {
 	if g.Implementation == v1alpha1.GatewayPortus && g.APIChannel != "experimental" {
 		return fmt.Errorf("portus needs the experimental Gateway API channel, not %s", g.APIChannel)
 	}
+	// portusOnly checks the spec; this checks the gateway actually being
+	// installed, which EnsureGateway picks from the sandbox's Project.
+	if g.ClientCA && g.Implementation != v1alpha1.GatewayPortus {
+		return fmt.Errorf("spec.gateway.clientCertificates needs the Portus gateway, not %s", g.Implementation)
+	}
+	if g.BackendClientCert && g.Implementation != v1alpha1.GatewayPortus {
+		return fmt.Errorf("spec.gateway.backendClientCertificate needs the Portus gateway, not %s", g.Implementation)
+	}
+	if g.Public != nil && g.Implementation != v1alpha1.GatewayPortus {
+		return fmt.Errorf("spec.gateway.public needs the Portus gateway, not %s", g.Implementation)
+	}
 	// "-0" is the lowest pre-release, so 0.7.0-rc.1 qualifies.
 	if g.IDP && semver.Compare(semverOf(g.Version), "v0.7.0-0") < 0 {
 		return fmt.Errorf("portus's idp needs Portus 0.7.0 or later, not %s: set spec.gateway.portus.version", g.Version)

@@ -191,3 +191,22 @@ func TestPortusOnlySettingsNeedPortusNamed(t *testing.T) {
 		t.Errorf("a version pin is for whichever gateway the cluster gets: %v", err)
 	}
 }
+
+// The record names Portus but a sandbox's Project or `cluster gateway NAME
+// envoy` installs Envoy on a cluster with no gateway yet.
+func TestPortusOnlySettingsRefusedOnEnvoy(t *testing.T) {
+	for name, g := range map[string]*v1alpha1.GatewaySpec{
+		"clientCertificates":       {ClientCertificates: &v1alpha1.ClientCertificates{TrustBundles: []string{"ca"}}},
+		"backendClientCertificate": {BackendClientCertificate: &v1alpha1.BackendClientCertificate{}},
+		"public":                   {Public: &v1alpha1.PublicGateway{}},
+	} {
+		g.Implementation = v1alpha1.GatewayPortus
+		c := &v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{Gateway: g}}
+		if err := GatewayFor(c, v1alpha1.GatewayEnvoy).validate(); err == nil || !strings.Contains(err.Error(), "spec.gateway."+name+" needs the Portus gateway") {
+			t.Errorf("%s on Envoy: %v", name, err)
+		}
+		if err := GatewayFor(c, v1alpha1.GatewayPortus).validate(); err != nil {
+			t.Errorf("%s on Portus: %v", name, err)
+		}
+	}
+}
