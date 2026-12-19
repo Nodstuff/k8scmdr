@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -68,5 +70,49 @@ func TestSourceDirExpandsHome(t *testing.T) {
 	got, err := sourceDir(s, "/elsewhere")
 	if err != nil || got != filepath.Join(home, "src/podinfo") {
 		t.Fatalf("sourceDir = %q, %v; want %s/src/podinfo", got, err, home)
+	}
+}
+
+func TestBuildImagesPreparesFirstThenBuildsAFewAtOnce(t *testing.T) {
+	bin, src := t.TempDir(), t.TempDir()
+	trace := filepath.Join(t.TempDir(), "trace")
+	fake := "#!/bin/sh\necho start >> " + trace + "\nsleep 0.3\necho end >> " + trace + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var builds []v1alpha1.ImageBuild
+	for i := range 5 {
+		builds = append(builds, v1alpha1.ImageBuild{Name: fmt.Sprintf("img%d", i), Context: ".", Prepare: []string{"sh", "-c", "echo prepare >> " + trace}})
+	}
+	s := &v1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "app"}, Spec: v1alpha1.SandboxSpec{Source: &v1alpha1.ChartSource{Path: src}, Build: builds}}
+	got, err := buildImages(context.Background(), &Env{}, Options{Builder: "docker"}, s, &Record{}, "registry.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("built %v", got)
+	}
+	b, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Fields(string(b))
+	running, most := 0, 0
+	for i, l := range lines {
+		switch l {
+		case "prepare":
+			if i >= 5 {
+				t.Errorf("a prepare ran after a build started: %v", lines)
+			}
+		case "start":
+			running++
+			most = max(most, running)
+		case "end":
+			running--
+		}
+	}
+	if most < 2 || most > maxBuilds {
+		t.Errorf("at most %d builds ran at once, want 2 to %d: %v", most, maxBuilds, lines)
 	}
 }

@@ -30,7 +30,8 @@ Project. Without `--source`, nothing is built and the chart's own images run.
    them to `registry.<cluster>.<zone>/<name>/<image>`, tagged with the
    commit (plus a timestamp when the tree is dirty). ko for `ko:` images;
    for Dockerfiles, Docker if its daemon answers, else Apple's `container`.
-   `prepare` commands run first, in the checkout.
+   Every image's `prepare` command runs first, one at a time, in the
+   checkout; then up to three images build at once.
 5. Renders and checks the chart as `render` does, against the cluster's API,
    before anything is applied.
 6. Creates the Project's `secrets`, then runs `helm upgrade --install`,

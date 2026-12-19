@@ -13,8 +13,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -309,19 +311,56 @@ func buildImages(ctx context.Context, e *Env, o Options, s *v1alpha1.Sandbox, pr
 	if err != nil {
 		return nil, err
 	}
-	b := &build.Builder{Source: src, Repo: registry + "/" + s.Name, Log: e.Log, Tool: o.Builder}
+	log := &lockedWriter{w: e.Log}
+	logf := func(format string, a ...any) { fmt.Fprintf(log, format, a...) }
+	b := &build.Builder{Source: src, Repo: registry + "/" + s.Name, Log: log, Tool: o.Builder}
 	tag := build.Tag(ctx, src)
 	for _, img := range todo {
-		e.logf("→ building %s from %s (tag %s)\n", img.Name, src, tag)
-		start := time.Now()
-		got, err := b.Build(ctx, img, tag)
-		if err != nil {
+		if err := b.Prepare(ctx, img); err != nil {
 			return nil, err
 		}
-		e.logf("✓ pushed %s (%s)\n", got.Ref(), time.Since(start).Round(time.Second))
-		out[img.Name] = got
+	}
+	var mu sync.Mutex
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(maxBuilds)
+	for _, img := range todo {
+		g.Go(func() error {
+			logf("→ building %s from %s (tag %s)\n", img.Name, src, tag)
+			start := time.Now()
+			got, err := b.Build(gctx, img, tag)
+			if err != nil {
+				return err
+			}
+			logf("✓ pushed %s (%s)\n", got.Ref(), time.Since(start).Round(time.Second))
+			mu.Lock()
+			defer mu.Unlock()
+			out[img.Name] = got
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// maxBuilds is how many images build at once: they share this machine's
+// CPU and its uplink to the registry.
+const maxBuilds = 3
+
+// lockedWriter lets builds running at once share one log.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.w == nil {
+		return len(b), nil
+	}
+	return l.w.Write(b)
 }
 
 // merged fills a Sandbox's build entry from the Project's definition.

@@ -59,14 +59,22 @@ func Tag(ctx context.Context, dir string) string {
 	return tag
 }
 
-// Build builds one image and pushes it with tag.
+// Prepare runs img's prepare command in the checkout. Prepare commands may
+// share files in the checkout, so run them one at a time, before any Build.
+func (b *Builder) Prepare(ctx context.Context, img v1alpha1.ImageBuild) error {
+	if len(img.Prepare) == 0 {
+		return nil
+	}
+	if err := b.run(ctx, img.Name, b.Source, nil, img.Prepare...); err != nil {
+		return fmt.Errorf("image %s: prepare: %w", img.Name, err)
+	}
+	return nil
+}
+
+// Build builds one image, once it is prepared, and pushes it with tag.
+// Builds of different images may run at once.
 func (b *Builder) Build(ctx context.Context, img v1alpha1.ImageBuild, tag string) (Image, error) {
 	out := Image{Repository: b.Repo + "/" + img.Name, Tag: tag}
-	if len(img.Prepare) > 0 {
-		if err := b.run(ctx, img.Name, b.Source, nil, img.Prepare...); err != nil {
-			return out, fmt.Errorf("image %s: prepare: %w", img.Name, err)
-		}
-	}
 	switch {
 	case img.Ko != nil:
 		ref, err := b.ko(ctx, img, out)
