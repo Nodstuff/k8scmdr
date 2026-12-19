@@ -8,9 +8,11 @@ metadata:
 # apps made), and, by uninstalling their releases, whatever those made,
 # cluster-scoped objects included; and their tenants' records in the core.
 # A release may hold any kind, and Helm watches each object until it is
-# gone, so the reaper may read and delete anything. It writes nothing
-# cluster-wide: Helm only logs that it could not mark a release
-# uninstalling, then deletes its records.
+# gone, so the reaper may read and delete anything. This is accepted
+# because the pod runs its image by digest: only the reaper binary this
+# k8scmdr pushed runs with the role. It writes nothing cluster-wide: Helm
+# only logs that it could not mark a release uninstalling, then deletes its
+# records.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

@@ -140,8 +140,13 @@ inside k8scmdr. `cluster up` pushes it as a one-layer image to the cluster's
 own registry, so it needs no public registry and always matches the k8scmdr
 that installed it. The pod names the image by digest, so pushing over its
 tag changes nothing. It restarts only when the reaper or the Cluster's spec
-changes. Its ClusterRole may read and delete anything, because a release may
-hold any kind; it writes only the gateway's client-CA ConfigMap in
+changes. Its ClusterRole may get, list, watch and delete anything in the
+cluster, because uninstalling a sandbox's chart with Helm may have to delete,
+and watch until gone, any kind the chart made. That is accepted because the
+pod names its image by digest, so only the reaper binary k8scmdr pushed runs
+with the role; anyone who can change the reaper's Deployment in
+`k8scmdr-system` can use it too, so keep that namespace to cluster admins.
+It writes only the gateway's client-CA ConfigMap in
 `k8scmdr-system` and, in `k8scmdr-core`, the NATS account list and the NATS
 pods it nudges to reload it.
 
