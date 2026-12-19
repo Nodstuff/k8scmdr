@@ -71,6 +71,10 @@ func tuiBackend() tui.Backend {
 				if err == nil {
 					rows, err = sandbox.Visible(ctx, e, rows)
 				}
+				var me string
+				if err == nil {
+					me, err = sandbox.Me(ctx, e)
+				}
 				if err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", c, err))
 					continue
@@ -78,7 +82,7 @@ func tuiBackend() tui.Backend {
 				for _, r := range rows {
 					out = append(out, tui.SandboxRow{Cluster: c, Name: r.Name, Project: r.Project, Owner: r.Owner,
 						Phase: r.Phase(), Ready: r.Ready, Total: r.Total, DeployedAt: r.DeployedAt,
-						ExpiresAt: r.ExpiresAt, Problem: r.Problem})
+						ExpiresAt: r.ExpiresAt, Problem: r.Problem, Mine: r.Owner == me})
 				}
 			}
 			return out, errors.Join(errs...)

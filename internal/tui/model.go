@@ -198,6 +198,17 @@ func (m Model) target() (SandboxRow, bool) {
 	return m.selected()
 }
 
+// user is the caller's name as the cluster knows it, once a sandbox of
+// theirs shows it, else the Backend's.
+func (m Model) user() string {
+	for _, r := range m.rows {
+		if r.Mine && r.Owner != "" {
+			return r.Owner
+		}
+	}
+	return m.be.User
+}
+
 func (m *Model) say(text string, bad bool) {
 	m.toast = toast{text: text, bad: bad, at: time.Now()}
 }
@@ -556,8 +567,8 @@ func (m Model) header(w int) string {
 	if m.clustersErr != nil {
 		pills = append(pills, m.th.badText.Render("clusters: "+trunc(firstLine(m.clustersErr.Error()), 40)))
 	}
-	if m.be.User != "" {
-		pills = append(pills, m.th.dim.Render(m.be.User))
+	if u := m.user(); u != "" {
+		pills = append(pills, m.th.dim.Render(u))
 	}
 	right := strings.Join(pills, m.th.faintText.Render("  │  "))
 	gap := max(w-lipgloss.Width(left)-lipgloss.Width(right)-1, 1)

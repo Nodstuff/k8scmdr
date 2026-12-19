@@ -74,7 +74,7 @@ var expires = time.Now().Add(3 * time.Hour)
 
 func fakeBackend() *Backend {
 	rows := []SandboxRow{
-		{Cluster: "dev", Name: "alpha", Project: "shop", Owner: "tom", Phase: "Ready", Ready: 2, Total: 2, DeployedAt: time.Now().Add(-time.Hour), ExpiresAt: expires},
+		{Cluster: "dev", Name: "alpha", Project: "shop", Owner: "tom", Mine: true, Phase: "Ready", Ready: 2, Total: 2, DeployedAt: time.Now().Add(-time.Hour), ExpiresAt: expires},
 		{Cluster: "dev", Name: "beta", Project: "shop", Owner: "ann", Phase: "Degraded", Ready: 1, Total: 2, Problem: "api-0: CrashLoopBackOff"},
 	}
 	return &Backend{
@@ -261,6 +261,27 @@ func TestNameValidation(t *testing.T) {
 	}
 	if got := m.defaultName("alpha"); got != "tom-alpha" {
 		t.Fatalf("defaultName = %q", got)
+	}
+}
+
+func TestYoursComesFromTheClusterNotTheOSUser(t *testing.T) {
+	be := fakeBackend()
+	be.User = "tmeaney" // the OS name; the cluster knows the caller as tom
+	m := start(t, be)
+	out := plain(m)
+	if strings.Contains(out, "alpha (tom)") || !strings.Contains(out, "beta (ann)") {
+		t.Errorf("alpha is the caller's and beta is ann's:\n%s", out)
+	}
+	if got := m.(Model).defaultName("web"); got != "tom-web" {
+		t.Errorf("defaultName = %q, want tom-web: the cluster's name for the caller", got)
+	}
+	if got := m.(Model).defaultName("billing-worker"); got != "tom-billing-worker" {
+		t.Errorf("defaultName = %q", got)
+	}
+	be.User = "christopher"
+	be.Sandboxes = func(context.Context) ([]SandboxRow, error) { return nil, nil }
+	if got := start(t, be).(Model).defaultName("billing-worker"); got != "chris-billing-worker" {
+		t.Errorf("defaultName = %q, want the user part cut, not the Project's", got)
 	}
 }
 

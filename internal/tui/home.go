@@ -124,7 +124,7 @@ func (m Model) listView(w, h, minH int) string {
 		r := m.rows[i]
 		g, gs := m.th.phase(r.Phase)
 		name := r.Name
-		if m.be.User != "" && r.Owner != "" && r.Owner != m.be.User {
+		if !r.Mine && r.Owner != "" {
 			name += " (" + r.Owner + ")"
 		}
 		pods := fmt.Sprintf("%d/%d", r.Ready, r.Total)

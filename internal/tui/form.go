@@ -235,7 +235,7 @@ func (m Model) suggestSource(p *Project) string {
 		if st == nil || st.d.Project != p.Name || st.d.Source == "" {
 			continue
 		}
-		if r.Owner == m.be.User {
+		if r.Mine {
 			return st.d.Source
 		}
 		other = st.d.Source
@@ -374,8 +374,10 @@ func (m Model) formView(w, h int) string {
 // defaultName is <user>-<project>, made unique among existing sandboxes.
 func (m Model) defaultName(project string) string {
 	base := project
-	if u := sanitize(m.be.User); u != "" {
-		base = u + "-" + project
+	// Cut the user part, not the Project's, so two Projects do not share a
+	// name.
+	if u := sanitize(m.user()); u != "" && len(project) < 19 {
+		base = strings.Trim(u[:min(len(u), 19-len(project))], "-") + "-" + project
 	}
 	base = strings.Trim(trunc20(base), "-")
 	name := base
