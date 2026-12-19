@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -347,10 +346,7 @@ func sourceDir(s *v1alpha1.Sandbox, base string) (string, error) {
 	default:
 		return "", errors.New("images build from a local checkout: give --source DIR (or spec.source.path), or deploy with --no-build")
 	}
-	if !filepath.IsAbs(p) && base != "" {
-		p = filepath.Join(base, p)
-	}
-	return filepath.Abs(p)
+	return project.ResolvePath(p, base)
 }
 
 func ensureNamespace(ctx context.Context, e *Env, s *v1alpha1.Sandbox, p *project.Entry, expires time.Time) error {

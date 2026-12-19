@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -57,5 +58,15 @@ func TestDeployRefusesASandboxOfAnotherProject(t *testing.T) {
 	}
 	if _, ok := ns.Annotations[AnnotationExpiresAt]; ok {
 		t.Error("the namespace was changed before the refusal")
+	}
+}
+
+func TestSourceDirExpandsHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	s := &v1alpha1.Sandbox{Spec: v1alpha1.SandboxSpec{Chart: &v1alpha1.ChartRef{Source: v1alpha1.ChartSource{Path: "~/src/podinfo"}}}}
+	got, err := sourceDir(s, "/elsewhere")
+	if err != nil || got != filepath.Join(home, "src/podinfo") {
+		t.Fatalf("sourceDir = %q, %v; want %s/src/podinfo", got, err, home)
 	}
 }
