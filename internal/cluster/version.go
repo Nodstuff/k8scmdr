@@ -50,8 +50,13 @@ func (m *Manager) checkVersion(c *v1alpha1.Cluster) error {
 	return CheckVersion(c, m.Version)
 }
 
-// put writes c's record, stamped with this k8scmdr's version.
+// put writes c's record, stamped with this k8scmdr's version. It refuses
+// a record a newer k8scmdr stamped, as the write would drop what that one
+// added.
 func (m *Manager) put(ctx context.Context, c *v1alpha1.Cluster) error {
+	if err := m.checkVersion(c); err != nil {
+		return err
+	}
 	if c.Annotations == nil {
 		c.Annotations = map[string]string{}
 	}

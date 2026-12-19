@@ -87,25 +87,16 @@ func encode(c *v1alpha1.Cluster) ([]byte, error) {
 	return yaml.Marshal(out)
 }
 
-// decode is strict: a field this k8scmdr does not know would be lost when
-// it writes the record back.
+// decode skips fields this k8scmdr does not know: ones it has since
+// removed, which its next write drops, or ones a newer k8scmdr added, in
+// which case that k8scmdr's version stamp makes every write refuse the
+// record (cluster.CheckVersion).
 func decode(data []byte) (*v1alpha1.Cluster, error) {
 	var c v1alpha1.Cluster
-	err := yaml.UnmarshalStrict(data, &c)
-	if err == nil {
-		return &c, nil
+	if err := yaml.Unmarshal(data, &c); err != nil {
+		return nil, err
 	}
-	var meta struct {
-		Metadata struct {
-			Annotations map[string]string `json:"annotations"`
-		} `json:"metadata"`
-	}
-	if yaml.Unmarshal(data, &meta) == nil {
-		if v := meta.Metadata.Annotations[AnnotationWrittenBy]; v != "" {
-			return nil, fmt.Errorf("%w; k8scmdr %s wrote it, so upgrade k8scmdr to that version or later", err, v)
-		}
-	}
-	return nil, fmt.Errorf("%w; a newer k8scmdr may have written it, so try upgrading k8scmdr", err)
+	return &c, nil
 }
 
 // Memory is an in-memory Store for tests.

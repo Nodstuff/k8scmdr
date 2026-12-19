@@ -138,20 +138,13 @@ func TestS3WritesAreConditional(t *testing.T) {
 	}
 }
 
-// A record with a field this k8scmdr does not know is refused, not read and
-// written back without it.
-func TestDecodeRefusesUnknownFields(t *testing.T) {
-	for _, tc := range []struct{ data, want string }{
-		{"metadata: {name: dev, annotations: {k8scmdr.dev/written-by: v0.3.0}}\nspec: {provider: eks, future: {}}\n", "upgrade k8scmdr to that version or later"},
-		{"metadata: {name: dev}\nspec: {provider: eks, future: {}}\n", "try upgrading k8scmdr"},
-	} {
-		_, err := decode([]byte(tc.data))
-		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "future") {
-			t.Errorf("err = %v, want one naming the field and saying %q", err, tc.want)
-		}
-	}
-	if _, err := decode([]byte("metadata: {name: dev}\nspec: {provider: eks}\n")); err != nil {
-		t.Fatal(err)
+// A field this k8scmdr has removed, or one a newer k8scmdr added, does not
+// stop the record being read: a removed one would otherwise lock every
+// command out of the cluster, down included.
+func TestDecodeSkipsUnknownFields(t *testing.T) {
+	c, err := decode([]byte("metadata: {name: dev}\nspec: {provider: eks, addons: [metrics-server]}\n"))
+	if err != nil || c.Name != "dev" || c.Spec.Provider != v1alpha1.ClusterProviderEKS {
+		t.Fatalf("c = %+v, err = %v", c, err)
 	}
 }
 
@@ -164,7 +157,7 @@ func TestS3ListSkipsUnreadableRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.objs["clusters/b/cluster.yaml"] = "spec: {provider: eks, future: {}}\n"
+	f.objs["clusters/b/cluster.yaml"] = "spec: [\n"
 	got, err := s.List(ctx)
 	var bad *UnreadableError
 	if !errors.As(err, &bad) || !strings.Contains(err.Error(), "s3://bucket/clusters/b/cluster.yaml") {

@@ -42,12 +42,19 @@ leaves `Degraded` with its cause.
 
 Each write records the k8scmdr version that made it. A k8scmdr older than
 that refuses to change the cluster (`cluster up`, `bootstrap`, `down`,
-closing the endpoint, installing a gateway, deploying a sandbox) and says
-which version to upgrade to, rather than drop what the newer one added and
-put its own older module and charts back. A build with no version (not a
-release, and not built with `make build` in a git checkout) refuses too.
-A record with a field this k8scmdr does not know cannot be read at all, for
-the same reason; `cluster ls` lists the others and names it.
+closing the endpoint, installing the first gateway, including through the
+first sandbox deploy) and says which version to upgrade to, rather than drop
+what the newer one added and put its own older module and charts back. A
+development build stamps its Go version (such as
+`v0.1.10-0.20261219120000-abcdef123456`), so after one changes a cluster,
+releases older than it are refused until the next release. A build with no
+version (not a release, and not built with `make build` in a git checkout)
+refuses too. Commands that only read the record, and sandbox deploys on a
+cluster that already runs a gateway, work with any version. A field the
+record holds that this k8scmdr does not know is skipped when reading, and
+dropped by the next write, which the version check allows only for a field
+this version has removed. `cluster ls` lists records it cannot parse at all
+as warnings.
 
 ## Creating and destroying
 

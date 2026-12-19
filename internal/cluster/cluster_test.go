@@ -280,6 +280,10 @@ func TestUpStampsAndChecksTheVersion(t *testing.T) {
 			t.Errorf("%s by an older k8scmdr: err = %v", name, err)
 		}
 	}
+	rec, _ := store.Get(ctx, "dev")
+	if err := m.put(ctx, rec); err == nil { // any other write, such as fail's
+		t.Error("an older k8scmdr wrote the record")
+	}
 	if len(run.applied) != applies || len(run.destroyed) != 0 {
 		t.Fatal("an older k8scmdr changed the cluster")
 	}
