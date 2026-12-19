@@ -100,6 +100,12 @@ module "eks" {
     }
   }
 
+  # The audit log alone (who changed what, on a cluster several people
+  # share), kept a week. The module's default adds the api and
+  # authenticator logs and keeps all three 90 days.
+  enabled_log_types                      = ["audit"]
+  cloudwatch_log_group_retention_in_days = 7
+
   addons = {
     coredns    = {}
     kube-proxy = {}

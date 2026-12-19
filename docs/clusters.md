@@ -54,6 +54,11 @@ A cluster keeps out of the way of whatever else lives in the account:
   through.
 - k8scmdr always creates its own VPC; it never adopts an existing one.
 
+Some defaults keep a dev cluster cheap:
+
+- The control plane logs only its audit log to CloudWatch (who changed
+  what, on a cluster several people share), kept for 7 days.
+
 The kubeconfig holds no credential: it gets tokens from `aws eks get-token`.
 
 ### The API endpoint
