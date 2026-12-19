@@ -75,7 +75,7 @@ func newClusterUp() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !yes && !confirm(cmd.InOrStdin(), cmd.ErrOrStderr(), describeUp(c, m)) {
+			if !yes && !confirm(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr(), describeUp(c, m)) {
 				return errors.New("cancelled")
 			}
 			start := time.Now()
@@ -156,7 +156,7 @@ func newClusterDown() *cobra.Command {
 			}
 			prompt := fmt.Sprintf("Destroy cluster %s (%s, %s, owner %s)? Everything in it is deleted.",
 				name, c.Spec.Provider, region(c), c.Spec.Owner)
-			if !yes && !confirm(cmd.InOrStdin(), cmd.ErrOrStderr(), prompt) {
+			if !yes && !confirm(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr(), prompt) {
 				return errors.New("cancelled")
 			}
 			if err := m.Down(cmd.Context(), name, force); err != nil {
@@ -543,14 +543,26 @@ func describeUp(c *v1alpha1.Cluster, m *cluster.Manager) string {
 	return b.String()
 }
 
-func confirm(in io.Reader, out io.Writer, prompt string) bool {
+// confirm is whether the answer to prompt is yes. A cancelled ctx (Ctrl-C)
+// is a no: the read on in does not return on a signal, so it is left behind.
+func confirm(ctx context.Context, in io.Reader, out io.Writer, prompt string) bool {
 	fmt.Fprintf(out, "%s [y/N] ", prompt)
-	line, _ := bufio.NewReader(in).ReadString('\n')
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
-		return true
+	answer := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(in).ReadString('\n')
+		answer <- line
+	}()
+	select {
+	case <-ctx.Done():
+		fmt.Fprintln(out)
+		return false
+	case line := <-answer:
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "y", "yes":
+			return true
+		}
+		return false
 	}
-	return false
 }
 
 func region(c *v1alpha1.Cluster) string {
