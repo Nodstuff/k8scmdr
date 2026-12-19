@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/Nodstuff/k8scmdr/internal/vpn"
@@ -28,6 +29,19 @@ func TestWgQuickUp(t *testing.T) {
 	ia, ib := a[strings.LastIndex(a, " ")+1:], b[strings.LastIndex(b, " ")+1:]
 	if ia == ib || !wgInterface.MatchString(ia) || !wgInterface.MatchString(ib) {
 		t.Errorf("interfaces %q and %q", ia, ib)
+	}
+}
+
+func TestPeerLabel(t *testing.T) {
+	for _, c := range []struct{ user, host, want string }{
+		{"Alice", "Laptop.local", "alice-laptop"},
+		{`CORP\bob`, "", "corp-bob"},
+		{"carol", strings.Repeat("h", 56) + "-xyz", "carol-" + strings.Repeat("h", 56)},
+	} {
+		got := peerLabel(c.user, c.host)
+		if got != c.want || len(validation.IsDNS1123Label(got)) > 0 {
+			t.Errorf("peerLabel(%q, %q) = %q, want %q", c.user, c.host, got, c.want)
+		}
 	}
 }
 

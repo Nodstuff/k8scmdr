@@ -110,8 +110,14 @@ func defaultPeerName() string {
 		u = cu.Username
 	}
 	h, _ := os.Hostname()
-	h, _, _ = strings.Cut(h, ".")
-	return strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(u+"-"+h), "-"), "-")
+	return peerLabel(u, h)
+}
+
+// peerLabel makes a DNS label of <user>-<host>, which AddPeer requires.
+func peerLabel(user, host string) string {
+	host, _, _ = strings.Cut(host, ".")
+	n := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(user+"-"+host), "-"), "-")
+	return strings.TrimRight(n[:min(len(n), 63)], "-")
 }
 
 func newVPNJoin() *cobra.Command {

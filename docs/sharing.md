@@ -6,7 +6,8 @@ With `vpn: {}` in a Cluster's spec, the platform runs a WireGuard server
 behind an internet-facing load balancer on one UDP port (51820), plus a DNS
 server on the tunnel that answers every `*.<cluster>.<zone>` name with the
 gateway. WireGuard ignores packets not signed by a known peer, so the open
-port shows nothing to a scanner; `vpn.sourceRanges` narrows it further.
+port shows nothing to a scanner; `vpn.sourceRanges` (up to 64 CIDRs)
+narrows it further.
 
 ```sh
 k8scmdr vpn join dev       # one command: peer, DNS, WireGuard app, connected
@@ -25,7 +26,10 @@ through it. Running it again is safe: same key, same address, nothing redone.
 A peer name that already has another key, such as one taken by an invite or
 by a machine whose config was deleted, is refused unless `--replace`, which
 gives the peer this machine's key and stops the config holding the old one.
-`vpn invite` refuses an existing name the same way.
+`vpn invite` refuses an existing name the same way. A new peer's name must be
+a DNS label (lowercase letters, digits and `-`, at most 63 characters); the
+default `<user>-<host>` is made into one. A peer added under another name by an
+earlier k8scmdr can still re-join under it.
 
 On Linux, `join` prints the `wg-quick` command instead of opening an app.
 wg-quick names the interface after the file, and interface names stop at 15

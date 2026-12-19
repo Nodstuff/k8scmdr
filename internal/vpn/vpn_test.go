@@ -251,6 +251,24 @@ func TestPeerFieldsCannotAddConfigLines(t *testing.T) {
 	}
 }
 
+func TestLegacyPeerNameCanRejoin(t *testing.T) {
+	ctx := context.Background()
+	_, key, _ := NewKey()
+	peers, _ := json.Marshal([]Peer{{Name: "Alice", PublicKey: key, Address: "10.99.0.2"}})
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SecretName, Namespace: "sys"}, Data: map[string][]byte{"peers.json": peers}}
+	s := &Server{Kube: fake.NewClientset(sec), Namespace: "sys", CIDR: "10.99.0.0/24"}
+	if _, err := s.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p, _, err := s.AddPeer(ctx, "Alice", "me", key, false, false); err != nil || p.Address != "10.99.0.2" {
+		t.Errorf("re-join as Alice = %+v, %v", p, err)
+	}
+	_, other, _ := NewKey()
+	if _, _, err := s.AddPeer(ctx, "Bob", "me", other, false, false); err == nil || !strings.Contains(err.Error(), "--name") {
+		t.Errorf("new peer Bob: err = %v, want a DNS label error naming --name", err)
+	}
+}
+
 func TestCheckNetworks(t *testing.T) {
 	for _, c := range []struct {
 		client, vpc string

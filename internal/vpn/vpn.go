@@ -233,11 +233,10 @@ func (s *Server) Ensure(ctx context.Context) (string, error) {
 // the tunnel's DNS and the gateway; see LimitsEnforced. It returns the peer
 // and the server's public key.
 func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string, limited, replace bool) (Peer, string, error) {
-	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
-		return Peer{}, "", fmt.Errorf("peer name %q must be a DNS label (lowercase letters, digits and '-', at most 63 characters)", name)
-	}
-	if err := checkLine("owner", owner); err != nil {
-		return Peer{}, "", err
+	for _, f := range []struct{ field, v string }{{"name", name}, {"owner", owner}} {
+		if err := checkLine(f.field, f.v); err != nil {
+			return Peer{}, "", err
+		}
 	}
 	var (
 		peer Peer
@@ -253,8 +252,10 @@ func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string, lim
 		}
 		peer = Peer{Name: name, PublicKey: publicKey, Owner: owner, Added: time.Now().UTC()}
 		used := map[string]bool{}
+		exists := false
 		for _, q := range st.peers {
 			if q.Name == name {
+				exists = true
 				was, err := s.Limited(q)
 				if err != nil {
 					return err
@@ -273,6 +274,10 @@ func (s *Server) AddPeer(ctx context.Context, name, owner, publicKey string, lim
 				return fmt.Errorf("that key is already peer %s", q.Name)
 			}
 			used[q.Address] = true
+		}
+		// Peers an earlier k8scmdr added under other names can still re-join.
+		if errs := validation.IsDNS1123Label(name); !exists && len(errs) > 0 {
+			return fmt.Errorf("peer name %q must be a DNS label (lowercase letters, digits and '-', at most 63 characters); choose another (for `vpn join`, pass --name NAME)", name)
 		}
 		if peer.Address == "" {
 			// .1 is the server; hand out from .2.
