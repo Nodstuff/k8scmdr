@@ -25,6 +25,9 @@ type fakeS3 struct {
 	objs map[string]string // key → body
 	tags map[string]string // key → ETag
 	n    int
+	// noConditionalDelete answers a DELETE with If-Match as a bucket that
+	// does not support it would.
+	noConditionalDelete bool
 }
 
 func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +71,17 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.n++
 		f.objs[key], f.tags[key] = string(body), fmt.Sprintf(`"%d"`, f.n)
 		w.Header().Set("ETag", f.tags[key])
+	case r.Method == http.MethodHead:
+		if _, ok := f.objs[key]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("ETag", f.tags[key])
 	case r.Method == http.MethodDelete:
+		if r.Header.Get("If-Match") != "" && f.noConditionalDelete {
+			fail(http.StatusNotImplemented, "NotImplemented")
+			return
+		}
 		if m := r.Header.Get("If-Match"); m != "" && m != f.tags[key] {
 			fail(http.StatusPreconditionFailed, "PreconditionFailed")
 			return
@@ -129,6 +142,31 @@ func TestS3WritesAreConditional(t *testing.T) {
 	f.objs["clusters/dev/terraform.tfstate"] = "{}"
 	if err := s.Put(ctx, a); err != nil { // a's version is the latest again
 		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.objs) != 0 {
+		t.Fatalf("left %v", f.objs)
+	}
+}
+
+// A bucket that refuses conditional deletes still gets a delete that stops
+// when another run has written the record since this one read it.
+func TestS3DeleteWithoutConditionalDeletes(t *testing.T) {
+	ctx := context.Background()
+	s, f := newS3(t)
+	f.noConditionalDelete = true
+	if err := s.Put(ctx, record("dev")); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := s.Get(ctx, "dev")
+	b, _ := s.Get(ctx, "dev")
+	if err := s.Put(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, b); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale delete: err = %v, want ErrConflict", err)
 	}
 	if err := s.Delete(ctx, a); err != nil {
 		t.Fatal(err)

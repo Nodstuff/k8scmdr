@@ -51,6 +51,31 @@ func conflict(err error) bool {
 	return errors.As(err, &ae) && (ae.ErrorCode() == "PreconditionFailed" || ae.ErrorCode() == "ConditionalRequestConflict")
 }
 
+func notImplemented(err error) bool {
+	var ae smithy.APIError
+	return errors.As(err, &ae) && ae.ErrorCode() == "NotImplemented"
+}
+
+// deleteIfUnchanged deletes c's record if its ETag is still the one Get
+// read, for a bucket that refuses conditional deletes. Unlike If-Match, it
+// leaves a moment between the check and the delete for another run's write.
+func (s *S3) deleteIfUnchanged(ctx context.Context, c *v1alpha1.Cluster) error {
+	key := aws.String(recordKey(c.Name))
+	head, err := s.Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.Bucket, Key: key})
+	var nf *types.NotFound
+	if errors.As(err, &nf) {
+		return ErrConflict
+	}
+	if err != nil {
+		return err
+	}
+	if aws.ToString(head.ETag) != c.ResourceVersion {
+		return ErrConflict
+	}
+	_, err = s.Client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &s.Bucket, Key: key})
+	return err
+}
+
 func (s *S3) Put(ctx context.Context, c *v1alpha1.Cluster) error {
 	data, err := encode(c)
 	if err != nil {
@@ -113,7 +138,10 @@ func (s *S3) Delete(ctx context.Context, c *v1alpha1.Cluster) error {
 	name := c.Name
 	// The record first, and only if no other run has written it since.
 	_, err := s.Client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &s.Bucket, Key: aws.String(recordKey(name)), IfMatch: aws.String(c.ResourceVersion)})
-	if conflict(err) {
+	if notImplemented(err) {
+		err = s.deleteIfUnchanged(ctx, c)
+	}
+	if conflict(err) || errors.Is(err, ErrConflict) {
 		return fmt.Errorf("deleting %s: %w", s.Location(name), ErrConflict)
 	}
 	if err != nil {

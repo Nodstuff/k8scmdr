@@ -32,6 +32,9 @@ acme:
 Each record is written only if nobody else has written it since this run
 read it (S3 conditional writes), so two runs on one cluster cannot overwrite
 each other: the second stops and says another run may be working on it.
+`cluster down` deletes the record the same way; where the bucket refuses a
+conditional delete, it checks the record's version just before deleting it
+instead.
 
 The record holds the spec Terraform last applied. A `cluster up` that fails
 leaves it as it was, marked `Degraded` with the cause, so `cluster
