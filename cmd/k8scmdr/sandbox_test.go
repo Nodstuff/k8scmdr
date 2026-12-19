@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 )
 
 func TestClusterNamesSkipsOtherKubeconfigsOfACluster(t *testing.T) {
@@ -85,5 +87,17 @@ func TestDefaultSandboxName(t *testing.T) {
 	c := defaultSandboxName("bob", "payments-reconciler")
 	if a == b || a == c || len(a) > 20 || !strings.HasPrefix(a, "payments-recon") {
 		t.Errorf("long Project names: %q, %q, %q; want distinct names of at most 20 characters", a, b, c)
+	}
+}
+
+func TestLsNotesClustersItLeavesOutOrThatAreNotReady(t *testing.T) {
+	rec := func(name, phase string) *v1alpha1.Cluster {
+		c := &v1alpha1.Cluster{}
+		c.Name, c.Status.Phase = name, v1alpha1.ClusterPhase(phase)
+		return c
+	}
+	notes := lsNotes([]*v1alpha1.Cluster{rec("dev", "Ready"), rec("stage", "Degraded"), rec("prod", "Ready")}, []string{"dev", "stage"})
+	if len(notes) != 2 || !strings.HasPrefix(notes[0], "stage is Degraded") || !strings.HasPrefix(notes[1], "prod is not on this machine") || !strings.Contains(notes[1], "vpn join prod --config") {
+		t.Fatalf("notes = %q", notes)
 	}
 }

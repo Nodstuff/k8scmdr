@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -367,10 +368,12 @@ func newLs() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ls",
 		Short: "List the sandboxes on every cluster",
-		Long: "Lists the sandboxes on every ready cluster, or on one with -c. EXPIRES is\n" +
-			"when the cluster's reaper deletes the sandbox; deploying again or\n" +
-			"`k8scmdr extend` moves it. PROBLEM is the first thing stopping it from\n" +
-			"being ready. You see your own sandboxes; cluster admins see everyone's.",
+		Long: "Lists the sandboxes on every cluster this machine has a kubeconfig for, or\n" +
+			"on one with -c, and notes on stderr the clusters it leaves out or that are\n" +
+			"not Ready. EXPIRES is when the cluster's reaper deletes the sandbox;\n" +
+			"deploying again or `k8scmdr extend` moves it. PROBLEM is the first thing\n" +
+			"stopping it from being ready. You see your own sandboxes; cluster admins\n" +
+			"see everyone's.",
 		Example: "  k8scmdr ls\n" +
 			"  k8scmdr ls -c dev",
 		Args: cobra.NoArgs,
@@ -378,10 +381,7 @@ func newLs() *cobra.Command {
 			ctx := cmd.Context()
 			names := []string{clusterName}
 			if clusterName == "" {
-				var err error
-				if names, err = readyClusters(ctx, cmd.ErrOrStderr()); err != nil {
-					return err
-				}
+				names = lsClusters(ctx, cmd.ErrOrStderr())
 			}
 			t := newTable(cmd.OutOrStdout())
 			fmt.Fprintln(t, "CLUSTER\tNAME\tPROJECT\tOWNER\tPHASE\tPODS\tDEPLOYED\tEXPIRES\tPROBLEM")
@@ -417,23 +417,39 @@ func newLs() *cobra.Command {
 	return cmd
 }
 
-// readyClusters names every cluster whose record says it is Ready.
-func readyClusters(ctx context.Context, log io.Writer) ([]string, error) {
-	m, err := newManager(ctx, log)
-	if err != nil {
-		return nil, err
-	}
-	cs, err := m.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, c := range cs {
-		if c.Status.Phase == "Ready" {
-			names = append(names, c.Name)
+// lsClusters names the clusters `ls` lists: every one this machine has a
+// kubeconfig for. The clusters in the state bucket it leaves out, and those
+// whose record is not Ready, are noted on log; `ls` does not fail for them.
+func lsClusters(ctx context.Context, log io.Writer) []string {
+	names := clusterNames()
+	m, err := newManager(ctx, io.Discard)
+	if err == nil {
+		var cs []*v1alpha1.Cluster
+		if cs, err = m.List(ctx); err == nil {
+			for _, n := range lsNotes(cs, names) {
+				fmt.Fprintf(log, "note: %s\n", n)
+			}
 		}
 	}
-	return names, nil
+	if err != nil {
+		fmt.Fprintf(log, "note: could not read the cluster records, so only clusters with a kubeconfig here are listed: %v\n", err)
+	}
+	return names
+}
+
+// lsNotes says which recorded clusters `ls` cannot list (no kubeconfig on
+// this machine) and which it lists although they are not Ready.
+func lsNotes(records []*v1alpha1.Cluster, joined []string) []string {
+	var out []string
+	for _, c := range records {
+		switch {
+		case !slices.Contains(joined, c.Name):
+			out = append(out, fmt.Sprintf("%s is not on this machine: join it with `k8scmdr vpn join %s --config FILE` (from an admin's `vpn invite`), or `k8scmdr cluster kubeconfig %s` while its public endpoint is open", c.Name, c.Name, c.Name))
+		case c.Status.Phase != "Ready":
+			out = append(out, fmt.Sprintf("%s is %s, not Ready; `k8scmdr cluster ls` says more", c.Name, orDash(string(c.Status.Phase))))
+		}
+	}
+	return out
 }
 
 func listOn(ctx context.Context, cluster string) ([]sandbox.Row, error) {
