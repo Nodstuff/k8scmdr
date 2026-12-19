@@ -49,6 +49,7 @@ func Render(c Component) (string, error) {
 	sort.Strings(names)
 	var b strings.Builder
 	for _, n := range names {
+		b.WriteString("\n---\n")
 		b.WriteString(out[n])
 	}
 	return b.String(), nil
