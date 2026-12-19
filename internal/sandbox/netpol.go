@@ -15,8 +15,8 @@ import (
 const isolationPolicy = "k8scmdr-sandbox"
 
 // isolation admits to a namespace of sandbox name only the sandbox's own
-// namespaces, the gateway and the VPN (full peers reach Services through
-// it). Other sandboxes and other pods reach it through the gateway, by its
+// namespaces, the gateway, the VPN (full peers reach Services through
+// it) and, to its status port, the CloudNativePG operator. Other sandboxes and other pods reach it through the gateway, by its
 // hostnames. Policies add up, so a sandbox that must admit more, such as
 // an admission webhook the API server calls, adds its own.
 func isolation(name string) *networkingv1.NetworkPolicy {
@@ -29,7 +29,7 @@ func isolation(name string) *networkingv1.NetworkPolicy {
 		ObjectMeta: metav1.ObjectMeta{Name: isolationPolicy},
 		Spec: networkingv1.NetworkPolicySpec{
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
-			Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: from}},
+			Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: from}, platform.FromCloudNativePG()},
 		},
 	}
 }

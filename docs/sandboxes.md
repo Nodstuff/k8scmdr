@@ -21,7 +21,8 @@ k8scmdr                        # the TUI
    [clusters.md](clusters.md#gateway)).
 2. Creates the namespace `sbx-<name>`, labelled with its sandbox, owner and
    Project, and the NetworkPolicy `k8scmdr-sandbox`, which admits only the
-   sandbox's own namespaces, the gateway and the VPN (see
+   sandbox's own namespaces, the gateway, the VPN and the CloudNativePG
+   operator (see
    [clusters.md](clusters.md#the-platform)).
 3. Creates one tenant on the shared services that are in `tenant` mode.
    Each service's details go into the Secret `k8scmdr-<svc>` in the

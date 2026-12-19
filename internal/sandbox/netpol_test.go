@@ -22,25 +22,29 @@ func TestIsolation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		src  netpoltest.Source
+		port int
 		want bool
 	}{
-		{"its own namespace", labelled("sbx-a", "a"), true},
-		{"a namespace it owns", labelled("a-jobs", "a"), true},
-		{"another sandbox", labelled("sbx-b", "b"), false},
+		{"its own namespace", labelled("sbx-a", "a"), 8080, true},
+		{"a namespace it owns", labelled("a-jobs", "a"), 8080, true},
+		{"another sandbox", labelled("sbx-b", "b"), 8080, false},
 		{"another sandbox's pod with the data plane's labels", func() netpoltest.Source {
 			s := pod("sbx-b", dataplane...)
 			s.NamespaceLabels = map[string]string{LabelSandbox: "b"}
 			return s
-		}(), false},
-		{"Portus's data plane", pod("k8scmdr-system", dataplane...), true},
-		{"Portus's own pods", pod("portus-system"), true},
-		{"Envoy's proxy", pod("envoy-gateway-system", "app.kubernetes.io/component", "proxy"), true},
-		{"the VPN", pod("k8scmdr-system", "app.kubernetes.io/name", "k8scmdr-vpn"), true},
-		{"the reaper", pod("k8scmdr-system", "app.kubernetes.io/name", "k8scmdr-reaper"), false},
-		{"the core", pod("k8scmdr-core"), false},
-		{"a namespaced identity's app", pod("hub"), false},
+		}(), 8080, false},
+		{"Portus's data plane", pod("k8scmdr-system", dataplane...), 8080, true},
+		{"Portus's own pods", pod("portus-system"), 8080, true},
+		{"Envoy's proxy", pod("envoy-gateway-system", "app.kubernetes.io/component", "proxy"), 8080, true},
+		{"the VPN", pod("k8scmdr-system", "app.kubernetes.io/name", "k8scmdr-vpn"), 8080, true},
+		{"the reaper", pod("k8scmdr-system", "app.kubernetes.io/name", "k8scmdr-reaper"), 8080, false},
+		{"the core", pod("k8scmdr-core"), 8080, false},
+		{"a namespaced identity's app", pod("hub"), 8080, false},
+		{"the CloudNativePG operator, to an instance's status", pod("cnpg-system"), 8000, true},
+		{"the CloudNativePG operator, to another port", pod("cnpg-system"), 5432, false},
+		{"another sandbox, to an instance's status", labelled("sbx-b", "b"), 8000, false},
 	} {
-		if got := netpoltest.Admits(np, "sbx-a", tc.src, 8080); got != tc.want {
+		if got := netpoltest.Admits(np, "sbx-a", tc.src, tc.port); got != tc.want {
 			t.Errorf("%s: admitted = %v, want %v", tc.name, got, tc.want)
 		}
 	}

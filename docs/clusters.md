@@ -163,7 +163,7 @@ k8scmdr's own NetworkPolicies admit only ingress it knows a caller for:
 
 | Policy | Admits |
 |---|---|
-| `k8scmdr-sandbox`, in each sandbox's namespaces | The sandbox's own namespaces, the gateway (Portus's data planes and pods, Envoy's proxies) and the VPN server. `up` writes it before anything else is installed, and again in the namespaces the release made. Other sandboxes and other namespaces reach a sandbox through the gateway, by its hostnames. |
+| `k8scmdr-sandbox`, in each sandbox's namespaces | The sandbox's own namespaces, the gateway (Portus's data planes and pods, Envoy's proxies), the VPN server and, to port 8000 (an instance's status), `cnpg-system`, so the CloudNativePG operator manages a sandbox's Postgres `Cluster`. `up` writes it before anything else is installed, and again in the namespaces the release made. Other sandboxes and other namespaces reach a sandbox through the gateway, by its hostnames. |
 | `k8scmdr-core`, in `k8scmdr-core` | The core itself; the reaper, to Postgres, NATS and Dex's gRPC API; the gateway, to Dex's issuer; and, to Postgres and NATS, sandboxes' namespaces, the namespaces in `spec.access.namespaced` and the VPN server. Dex's gRPC API has no authentication, so nothing else reaches it. |
 
 - The kubelet's probes and `kubectl port-forward` are not filtered, so

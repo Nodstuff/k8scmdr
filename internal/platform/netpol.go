@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"maps"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -47,6 +49,18 @@ func FromReaper() networkingv1.NetworkPolicyPeer {
 	return networkingv1.NetworkPolicyPeer{
 		NamespaceSelector: namespaceNamed(Namespace),
 		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "k8scmdr-reaper"}},
+	}
+}
+
+// FromCloudNativePG admits the CloudNativePG operator to the status port
+// of a Cluster's instances, through which it reports on, promotes and
+// rolls them. Only an admin can run pods in its namespace.
+func FromCloudNativePG() networkingv1.NetworkPolicyIngressRule {
+	tcp := corev1.ProtocolTCP
+	status := intstr.FromInt(8000)
+	return networkingv1.NetworkPolicyIngressRule{
+		From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: namespaceNamed(cnpgNamespace)}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &status}},
 	}
 }
 
