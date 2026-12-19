@@ -304,7 +304,8 @@ type OperatorsSpec struct {
 	// ExternalSecrets runs external-secrets in external-secrets, with a
 	// ClusterSecretStore named aws-secrets-manager and one named
 	// aws-parameter-store. Their AWS access is limited to secrets named
-	// k8scmdr/<cluster>/* and parameters named /k8scmdr/<cluster>/*.
+	// k8scmdr/<cluster>/* and parameters named /k8scmdr/<cluster>/*, and
+	// every namespace may use them: any tenant can read all of those.
 	// +optional
 	ExternalSecrets *OperatorSpec `json:"externalSecrets,omitempty"`
 }

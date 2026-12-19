@@ -217,6 +217,12 @@ describes this setup):
 | `aws-secrets-manager` | Secrets Manager, in the cluster's region |
 | `aws-parameter-store` | Parameter Store, in the cluster's region |
 
+Both stores serve every namespace. Anyone who may create an
+`ExternalSecret`, which includes every sandbox's owner and every namespaced
+identity, can read every `k8scmdr/<cluster>/*` secret and parameter, not
+only their own. Keep a secret that one tenant must not see out of the
+cluster's names, or out of a cluster other tenants use.
+
 ```yaml
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
