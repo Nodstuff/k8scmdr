@@ -66,7 +66,7 @@ func clientCIDR(c *v1alpha1.Cluster) string {
 	if c.Spec.VPN.ClientCIDR != "" {
 		return c.Spec.VPN.ClientCIDR
 	}
-	return "10.99.0.0/24"
+	return vpn.DefaultClientCIDR
 }
 
 // vpnServer connects to a cluster's VPN state and returns its sandbox domain.

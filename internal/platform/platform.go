@@ -527,7 +527,7 @@ func ensureVPN(ctx context.Context, k kubernetes.Interface, v *v1alpha1.VPNSpec,
 	}
 	s := &vpn.Server{Kube: k, Namespace: Namespace, CIDR: v.ClientCIDR, Gateway: gateway}
 	if s.CIDR == "" {
-		s.CIDR = "10.99.0.0/24"
+		s.CIDR = vpn.DefaultClientCIDR
 	}
 	if _, err := s.Ensure(ctx); err != nil {
 		return nil, err

@@ -185,6 +185,9 @@ spec:
                         default: 10.60.0.0/16
                         description: CIDR of the new VPC.
                         type: string
+                        x-kubernetes-validations:
+                        - message: must be an IPv4 CIDR, such as 10.60.0.0/16
+                          rule: isCIDR(self) && cidr(self).ip().family() == 4
                       create:
                         type: boolean
                       vpcId:
@@ -535,6 +538,9 @@ spec:
                         items:
                           type: string
                         type: array
+                        x-kubernetes-validations:
+                        - message: each entry must be a CIDR, such as 203.0.113.0/24
+                          rule: self.all(r, isCIDR(r))
                     required:
                     - hostnames
                     type: object
@@ -675,6 +681,10 @@ spec:
                       ClientCIDR is where peer addresses come from. The server takes the
                       first address. It must not overlap the VPC or the service network.
                     type: string
+                    x-kubernetes-validations:
+                    - message: must be an IPv4 CIDR of /29 or larger, such as 10.99.0.0/24
+                      rule: isCIDR(self) && cidr(self).ip().family() == 4 && cidr(self).prefixLength()
+                        <= 29
                   port:
                     default: 51820
                     description: Port is the UDP port on the load balancer.
@@ -690,6 +700,9 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
+                    x-kubernetes-validations:
+                    - message: each entry must be a CIDR, such as 203.0.113.0/24
+                      rule: self.all(r, isCIDR(r))
                 type: object
             required:
             - dns

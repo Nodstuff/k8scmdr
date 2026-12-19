@@ -158,6 +158,21 @@ func TestUpFailureLeavesDegradedRecord(t *testing.T) {
 	}
 }
 
+func TestUpRefusesAVPNNetworkInTheVPC(t *testing.T) {
+	m, run, store := newManager(t, "203.0.113.7")
+	c := eksCluster()
+	c.Spec.VPN = &v1alpha1.VPNSpec{ClientCIDR: "10.70.200.0/24"}
+	if _, err := m.Up(context.Background(), c); err == nil || !strings.Contains(err.Error(), "overlaps the VPC") {
+		t.Fatalf("want an overlap error, got %v", err)
+	}
+	if len(run.applied) != 0 {
+		t.Error("terraform ran")
+	}
+	if _, err := store.Get(context.Background(), "dev"); err == nil {
+		t.Error("recorded a cluster it refused")
+	}
+}
+
 func TestUpRejectsUnsupportedProviders(t *testing.T) {
 	m, _, _ := newManager(t, "203.0.113.7")
 	c := eksCluster()

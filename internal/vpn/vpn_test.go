@@ -250,3 +250,21 @@ func TestPeerFieldsCannotAddConfigLines(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckNetworks(t *testing.T) {
+	for _, c := range []struct {
+		client, vpc string
+		ok          bool
+	}{
+		{"10.99.0.0/24", "10.60.0.0/16", true},
+		{"10.60.5.0/24", "10.60.0.0/16", false},
+		{"10.0.0.0/8", "10.60.0.0/16", false},
+		{"10.100.3.0/24", "192.168.0.0/16", false},
+		{"172.20.0.0/24", "192.168.0.0/16", false},
+		{"nonsense", "10.60.0.0/16", false},
+	} {
+		if err := CheckNetworks(c.client, c.vpc); (err == nil) != c.ok {
+			t.Errorf("CheckNetworks(%s, %s) = %v, want ok=%t", c.client, c.vpc, err, c.ok)
+		}
+	}
+}

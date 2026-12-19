@@ -36,6 +36,11 @@ characters) and brings that up.
 `vpn check` finds this machine's peer by the key in its tunnel config, so it
 works for a machine that joined with an invite under another name.
 
+`vpn.clientCIDR` (default `10.99.0.0/24`) must be an IPv4 network of /29 or
+larger. `cluster up` refuses one that overlaps the VPC's `network.cidr` or
+either service network EKS may pick (`10.100.0.0/16`, `172.20.0.0/16`),
+before Terraform runs.
+
 Only the tunnel's DNS server and the cluster's service network go through
 the tunnel; the rest of your traffic is untouched. The registry is a route on
 the gateway too, so on the VPN you push `registry.<cluster>.<zone>/<repo>:<tag>`

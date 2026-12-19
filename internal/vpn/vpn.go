@@ -43,7 +43,37 @@ const (
 	podSelector      = "app.kubernetes.io/name=k8scmdr-vpn"
 	// gatewayKey is the Secret's key for Server.Gateway.
 	gatewayKey = "gateway"
+	// DefaultClientCIDR is the client network when spec.vpn.clientCIDR is
+	// empty.
+	DefaultClientCIDR = "10.99.0.0/24"
 )
+
+// eksServiceNetworks are the service networks EKS picks from when a cluster
+// does not set one, as k8scmdr's clusters do not.
+var eksServiceNetworks = []netip.Prefix{netip.MustParsePrefix("10.100.0.0/16"), netip.MustParsePrefix("172.20.0.0/16")}
+
+// CheckNetworks refuses a client network that overlaps the VPC or either
+// network EKS may give the cluster's services: replies to such an address
+// would not come back through the tunnel.
+func CheckNetworks(client, vpc string) error {
+	c, err := netip.ParsePrefix(client)
+	if err != nil {
+		return fmt.Errorf("vpn.clientCIDR %q: %w", client, err)
+	}
+	v, err := netip.ParsePrefix(vpc)
+	if err != nil {
+		return fmt.Errorf("network.cidr %q: %w", vpc, err)
+	}
+	if c.Overlaps(v) {
+		return fmt.Errorf("vpn.clientCIDR %s overlaps the VPC's %s; choose a range outside it", client, vpc)
+	}
+	for _, n := range eksServiceNetworks {
+		if c.Overlaps(n) {
+			return fmt.Errorf("vpn.clientCIDR %s overlaps %s, which EKS may give the cluster's services; choose a range outside it", client, n)
+		}
+	}
+	return nil
+}
 
 // Peer is one laptop. Only its public key is kept; the private key never
 // leaves the machine that joined.
