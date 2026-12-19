@@ -85,8 +85,9 @@ it leaves the namespace and says why, and `status` shows the same list.
 
 - Its `k8scmdr.dev/owner` label is missing or equals the sandbox's owner.
 - It is not `default`, `kube-*`, `k8scmdr-system`, `k8scmdr-core`, a platform
-  add-on's namespace (`cert-manager`, `envoy-gateway-system`,
-  `portus-system`), or any `sbx-*` namespace.
+  add-on's or operator's namespace (`cert-manager`, `envoy-gateway-system`,
+  `portus-system`, `cnpg-system`, `external-secrets`), or any `sbx-*`
+  namespace.
 - It was not created before the sandbox. Labelling an old namespace does
   not hand it to a sandbox.
 - The sandbox still exists. A namespace labelled for a sandbox that is gone
