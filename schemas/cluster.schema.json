@@ -584,8 +584,10 @@
                 "sourceRanges": {
                   "description": "SourceRanges, if set, are the only client CIDRs the load balancer\naccepts. Empty: anyone.",
                   "items": {
+                    "maxLength": 43,
                     "type": "string"
                   },
+                  "maxItems": 64,
                   "type": "array",
                   "x-kubernetes-validations": [
                     {
@@ -785,8 +787,10 @@
             "sourceRanges": {
               "description": "SourceRanges limits who can reach the port, such as the office's\negress addresses. Empty means anywhere.",
               "items": {
+                "maxLength": 43,
                 "type": "string"
               },
+              "maxItems": 64,
               "type": "array",
               "x-kubernetes-list-type": "set",
               "x-kubernetes-validations": [

@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,6 +127,7 @@ func TestInvalid(t *testing.T) {
 		{"vpn client cidr IPv6", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.37', nodeGroups: [{name: g, instanceTypes: [m8g.large]}]}, dns: {zone: sbx.example.com}, vpn: {clientCIDR: 'fd00::/64'}}\n", "vpn.clientCIDR"},
 		{"vpn source range not a CIDR", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.37', nodeGroups: [{name: g, instanceTypes: [m8g.large]}]}, dns: {zone: sbx.example.com}, vpn: {sourceRanges: [office]}}\n", "vpn.sourceRanges"},
 		{"public source range not a CIDR", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.37', nodeGroups: [{name: g, instanceTypes: [m8g.large]}]}, dns: {zone: sbx.example.com}, gateway: {public: {hostnames: [{name: shop, namespaces: [shop]}], sourceRanges: ['203.0.113.0/24', '1.2.3.4']}}}\n", "gateway.public.sourceRanges"},
+		{"too many vpn source ranges", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.37', nodeGroups: [{name: g, instanceTypes: [m8g.large]}]}, dns: {zone: sbx.example.com}, vpn: {sourceRanges: [" + hostRanges(65) + "]}}\n", "vpn.sourceRanges: Too many"},
 		{"three zones", clusterHead + "spec: {provider: eks, aws: {accountId: '123456789012', region: us-west-2}, eks: {version: '1.37', nodeGroups: [{name: g, instanceTypes: [m8g.large], min: 3, zones: 3}]}, dns: {zone: sbx.example.com}}\n", "zones"},
 	}
 	for _, tc := range cases {
@@ -174,4 +176,13 @@ spec:
 	if p.Spec.Chart != nil || p.Spec.Kustomize == nil || p.Spec.Kustomize.Path != "overlays/sandbox" {
 		t.Errorf("spec = %+v", p.Spec)
 	}
+}
+
+// hostRanges is n distinct /32 CIDRs, comma-separated.
+func hostRanges(n int) string {
+	r := make([]string, n)
+	for i := range r {
+		r[i] = fmt.Sprintf("203.0.113.%d/32", i)
+	}
+	return strings.Join(r, ", ")
 }

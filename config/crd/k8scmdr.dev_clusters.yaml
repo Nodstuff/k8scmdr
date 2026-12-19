@@ -536,7 +536,9 @@ spec:
                           SourceRanges, if set, are the only client CIDRs the load balancer
                           accepts. Empty: anyone.
                         items:
+                          maxLength: 43
                           type: string
+                        maxItems: 64
                         type: array
                         x-kubernetes-validations:
                         - message: each entry must be a CIDR, such as 203.0.113.0/24
@@ -697,7 +699,9 @@ spec:
                       SourceRanges limits who can reach the port, such as the office's
                       egress addresses. Empty means anywhere.
                     items:
+                      maxLength: 43
                       type: string
+                    maxItems: 64
                     type: array
                     x-kubernetes-list-type: set
                     x-kubernetes-validations:

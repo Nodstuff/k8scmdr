@@ -339,6 +339,8 @@ type VPNSpec struct {
 
 	// SourceRanges limits who can reach the port, such as the office's
 	// egress addresses. Empty means anywhere.
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=43
 	// +kubebuilder:validation:XValidation:rule="self.all(r, isCIDR(r))",message="each entry must be a CIDR, such as 203.0.113.0/24"
 	// +optional
 	// +listType=set
@@ -477,6 +479,8 @@ type PublicGateway struct {
 
 	// SourceRanges, if set, are the only client CIDRs the load balancer
 	// accepts. Empty: anyone.
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=43
 	// +kubebuilder:validation:XValidation:rule="self.all(r, isCIDR(r))",message="each entry must be a CIDR, such as 203.0.113.0/24"
 	// +optional
 	SourceRanges []string `json:"sourceRanges,omitempty"`
