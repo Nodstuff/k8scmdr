@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -39,6 +40,12 @@ func resizeNodeGroups(ctx context.Context, client nodeGroupAPI, c *v1alpha1.Clus
 	p := eks.NewListNodegroupsPaginator(client, &eks.ListNodegroupsInput{ClusterName: &cluster})
 	for p.HasMorePages() {
 		page, err := p.NextPage(ctx)
+		// A first apply that failed before EKS made the cluster leaves
+		// nothing to resize, and the rerun must reach Terraform.
+		var notFound *ekstypes.ResourceNotFoundException
+		if errors.As(err, &notFound) {
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("listing node groups: %w", err)
 		}
