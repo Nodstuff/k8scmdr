@@ -231,3 +231,9 @@ k8scmdr tenant delete t1 -c dev                         # drops the database, st
 A tenant's details live in the Secret `tenant-<name>` in `k8scmdr-core`;
 creating it again keeps its passwords. Dex's admin login is in
 `core-dex-admin`. Tenants cannot connect to each other's databases.
+
+To stop running a service, remove it from `spec.core` and run `cluster up`.
+It refuses, before Terraform changes anything, while any tenant still has
+details on that service, and names them; delete those tenants first. The
+platform install then uninstalls the service. A volume it had stays in
+`k8scmdr-core` until the cluster goes.

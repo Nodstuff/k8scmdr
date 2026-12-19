@@ -32,6 +32,23 @@ func (p Platform) Install(ctx context.Context, c *v1alpha1.Cluster, kubeconfig s
 	return Install(ctx, e)
 }
 
+// CheckRemovals refuses, before anything changes, a spec that turns off an
+// operator whose objects remain, or drops a core service a tenant uses.
+func (p Platform) CheckRemovals(ctx context.Context, prev, next *v1alpha1.Cluster, kubeconfig string) error {
+	if err := p.CheckOperators(ctx, prev, next, kubeconfig); err != nil {
+		return err
+	}
+	gone, err := Removed(prev, next)
+	if err != nil || len(gone) == 0 {
+		return err
+	}
+	e, err := NewEnv(next, kubeconfig, nil, nil)
+	if err != nil {
+		return err
+	}
+	return RefuseIfTenants(ctx, e.Kube, gone)
+}
+
 // needsGateway refuses core that is served through the gateway (Dex's
 // issuer) on a cluster that has none yet: the spec must choose one.
 func needsGateway(ctx context.Context, e *Env) error {

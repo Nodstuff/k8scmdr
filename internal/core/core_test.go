@@ -1,11 +1,14 @@
 package core
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/Nodstuff/k8scmdr/api/v1alpha1"
 	"github.com/Nodstuff/k8scmdr/internal/platform"
@@ -121,5 +124,29 @@ func TestIdent(t *testing.T) {
 	}
 	if got := quote("a'b"); got != "'a''b'" {
 		t.Fatal(got)
+	}
+}
+
+func TestRemovedAndRefuseIfTenants(t *testing.T) {
+	prev := cluster(map[string]v1alpha1.ClusterCore{"postgres": {}, "auth": {Provider: "dex"}, "nats": {}})
+	next := cluster(map[string]v1alpha1.ClusterCore{"db": {Provider: "postgres"}})
+	gone, err := Removed(prev, next)
+	if err != nil || strings.Join(gone, ",") != "nats,dex" {
+		t.Fatalf("Removed = %v, %v; want nats,dex", gone, err)
+	}
+	tenant := func(name string, keys ...string) *corev1.Secret {
+		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: recordName(name), Namespace: Namespace, Labels: map[string]string{TenantLabel: name}}, Data: map[string][]byte{}}
+		for _, k := range keys {
+			s.Data[k] = []byte("x")
+		}
+		return s
+	}
+	k := fake.NewClientset(tenant("pr-2", "postgres.url", "dex.clientID"), tenant("pr-1", "dex.clientID"), tenant("pr-3", "postgres.url"))
+	err = RefuseIfTenants(context.Background(), k, gone)
+	if err == nil || !strings.Contains(err.Error(), "dex by pr-1, pr-2") || strings.Contains(err.Error(), "nats") || strings.Contains(err.Error(), "pr-3") {
+		t.Fatalf("err = %v, want only dex's tenants pr-1 and pr-2 named", err)
+	}
+	if err := RefuseIfTenants(context.Background(), k, []string{"nats"}); err != nil {
+		t.Fatalf("nats has no tenants: %v", err)
 	}
 }
