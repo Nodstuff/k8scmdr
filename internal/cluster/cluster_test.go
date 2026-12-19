@@ -6,6 +6,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -505,5 +507,30 @@ func TestUpKeepsAClosedEndpointClosedWhileTheTunnelWorks(t *testing.T) {
 		if len(run.applied) == 0 || run.applied[0]["endpoint_public_access"] != true {
 			t.Fatalf("tunnel down: applies = %v, want the endpoint opened", run.applied)
 		}
+	}
+}
+
+// A key Vars sets that the module does not declare is dropped, and a
+// variable it does not set silently keeps its default.
+func TestVarsMatchModuleVariables(t *testing.T) {
+	dir := t.TempDir()
+	if err := infra.Extract(infra.ModuleEKS, dir); err != nil {
+		t.Fatal(err)
+	}
+	tf, err := os.ReadFile(filepath.Join(dir, "variables.tf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Left at their defaults on purpose.
+	unset := []string{"registry_mirror"}
+	var declared []string
+	for _, m := range regexp.MustCompile(`(?m)^variable "([^"]+)"`).FindAllStringSubmatch(string(tf), -1) {
+		if !slices.Contains(unset, m[1]) {
+			declared = append(declared, m[1])
+		}
+	}
+	slices.Sort(declared)
+	if got := slices.Sorted(maps.Keys(Vars(eksCluster()))); !slices.Equal(got, declared) {
+		t.Errorf("Vars sets %v\nthe module declares %v (less %v)", got, declared, unset)
 	}
 }
