@@ -135,7 +135,9 @@ func (r *TerraformRunner) prepare(ctx context.Context, vars map[string]any) (*tf
 }
 
 // Extract writes an embedded module's files into dir, replacing any older
-// copy. The .terraform cache in dir is kept, so providers download once.
+// copy, and removes Terraform files the module no longer has, which
+// Terraform would otherwise still load. The .terraform cache in dir is kept,
+// so providers download once.
 func Extract(m Module, dir string) error {
 	root := path.Join("tf", string(m))
 	entries, err := fs.ReadDir(modules, root)
@@ -144,6 +146,22 @@ func Extract(m Module, dir string) error {
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	embedded := map[string]bool{}
+	for _, e := range entries {
+		embedded[e.Name()] = true
+	}
+	old, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range old {
+		name := e.Name()
+		if e.Type().IsRegular() && !embedded[name] && (strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json")) {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				return fmt.Errorf("removing %s, which this k8scmdr's module no longer has: %w", name, err)
+			}
+		}
 	}
 	for _, e := range entries {
 		data, err := modules.ReadFile(path.Join(root, e.Name()))

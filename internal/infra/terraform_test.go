@@ -20,6 +20,33 @@ func TestExtractWritesModuleAndLockFile(t *testing.T) {
 	}
 }
 
+func TestExtractRemovesStaleModuleFiles(t *testing.T) {
+	dir := t.TempDir()
+	keep := []string{".terraform/providers/p", "terraform.tfstate", "k8scmdr.auto.tfvars.json", "notes.txt"}
+	for _, f := range append([]string{"old.tf", "old.tf.json"}, keep...) {
+		p := filepath.Join(dir, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Extract(ModuleEKS, dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"old.tf", "old.tf.json"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
+			t.Errorf("%s: want removed, stat err = %v", f, err)
+		}
+	}
+	for _, f := range append(keep, "main.tf") {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("%s: want kept: %v", f, err)
+		}
+	}
+}
+
 // TestModuleValidates runs `terraform init -backend=false && terraform
 // validate` on the embedded module. It downloads providers and registry
 // modules, so it only runs when K8SCMDR_TF_VALIDATE=1.
