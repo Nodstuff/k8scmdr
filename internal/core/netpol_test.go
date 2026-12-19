@@ -10,6 +10,7 @@ import (
 func TestNetworkPolicy(t *testing.T) {
 	c := &v1alpha1.Cluster{}
 	c.Spec.Access = &v1alpha1.AccessSpec{Namespaced: []v1alpha1.NamespacedAccess{{Name: "hub", Namespaces: []string{"hub", "hub-jobs"}}}}
+	c.Spec.CoreClients = []string{"billing", "hub"}
 	np := networkPolicy(c)
 
 	pod := func(ns string, kv ...string) netpoltest.Source {
@@ -30,6 +31,7 @@ func TestNetworkPolicy(t *testing.T) {
 		sandbox  = netpoltest.Source{Namespace: "sbx-a", NamespaceLabels: map[string]string{sandboxLabel: "a"}}
 		owned    = netpoltest.Source{Namespace: "a-jobs", NamespaceLabels: map[string]string{sandboxLabel: "a"}}
 		access   = pod("hub-jobs")
+		client   = pod("billing")
 		other    = pod("default")
 	)
 	for _, tc := range []struct {
@@ -54,6 +56,9 @@ func TestNetworkPolicy(t *testing.T) {
 		{"Envoy's proxy, to Dex's issuer", envoy, dexHTTPPort, true},
 		{"a namespaced identity's namespace, to Postgres", access, postgresPort, true},
 		{"a namespaced identity's namespace, to Dex's admin API", access, dexGRPCPort, false},
+		{"a core client's namespace, to Postgres", client, postgresPort, true},
+		{"a core client's namespace, to NATS", client, natsPort, true},
+		{"a core client's namespace, to Dex's admin API", client, dexGRPCPort, false},
 		{"the VPN, to Postgres", vpn, postgresPort, true},
 		{"the VPN, to Dex's admin API", vpn, dexGRPCPort, false},
 		{"any other namespace, to Postgres", other, postgresPort, false},

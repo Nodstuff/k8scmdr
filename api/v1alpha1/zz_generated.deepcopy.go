@@ -291,6 +291,11 @@ func (in *ClusterSpec) DeepCopyInto(out *ClusterSpec) {
 			(*out)[key] = *val.DeepCopy()
 		}
 	}
+	if in.CoreClients != nil {
+		in, out := &in.CoreClients, &out.CoreClients
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Operators != nil {
 		in, out := &in.Operators, &out.Operators
 		*out = new(OperatorsSpec)

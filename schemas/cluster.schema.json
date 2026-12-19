@@ -174,6 +174,23 @@
           "description": "Core lists the shared core services sandboxes take tenants on. Empty:\nnone, and sandboxes bring their own.",
           "type": "object"
         },
+        "coreClients": {
+          "description": "CoreClients are namespaces outside sandboxes whose apps may reach the\ncore's Postgres and NATS, such as an app using a tenant from `k8scmdr\ntenant create`. It opens the network only: it grants no Kubernetes\npermissions. Sandboxes' namespaces and spec.access.namespaced's need\nno entry.",
+          "items": {
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "type": "string"
+          },
+          "maxItems": 50,
+          "type": "array",
+          "x-kubernetes-list-type": "set",
+          "x-kubernetes-validations": [
+            {
+              "message": "the platform's own namespaces (kube-*, k8scmdr-*, cert-manager, cnpg-system, external-secrets, envoy-gateway-system, portus-system) cannot be core clients",
+              "rule": "self.all(n, !n.startsWith('kube-') \u0026\u0026 !n.startsWith('k8scmdr-') \u0026\u0026 !(n in ['cert-manager', 'cnpg-system', 'external-secrets', 'envoy-gateway-system', 'portus-system']))"
+            }
+          ]
+        },
         "dns": {
           "additionalProperties": false,
           "description": "DNSSpec is the delegated zone sandbox hostnames live under.",

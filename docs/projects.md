@@ -232,9 +232,15 @@ A tenant's details live in the Secret `tenant-<name>` in `k8scmdr-core`;
 creating it again keeps its passwords. Dex's admin login is in
 `core-dex-admin`. Tenants cannot connect to each other's databases.
 Postgres and NATS admit only sandboxes' namespaces, the namespaces in
-`spec.access.namespaced` and the VPN, so an app that uses a tenant made
-here must run in one of those (see
-[clusters.md](clusters.md#the-platform)).
+`spec.access.namespaced` or `spec.coreClients` and the VPN, so an app that
+uses a tenant made here must run in one of those. For an app outside
+sandboxes, list its namespace in the cluster's `spec.coreClients` and run
+`cluster up` (see [clusters.md](clusters.md#the-platform)):
+
+```yaml
+spec:
+  coreClients: [billing]
+```
 
 To stop running a service, remove it from `spec.core` and run `cluster up`.
 It refuses, before Terraform changes anything, while any tenant still has

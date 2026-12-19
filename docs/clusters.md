@@ -252,7 +252,7 @@ k8scmdr's own NetworkPolicies admit only ingress it knows a caller for:
 | Policy | Admits |
 |---|---|
 | `k8scmdr-sandbox`, in each sandbox's namespaces | The sandbox's own namespaces, the gateway (Portus's data planes and pods, Envoy's proxies), the VPN server and, to port 8000 (an instance's status), `cnpg-system`, so the CloudNativePG operator manages a sandbox's Postgres `Cluster`. `up` writes it before anything else is installed, and again in the namespaces the release made. Other sandboxes and other namespaces reach a sandbox through the gateway, by its hostnames. |
-| `k8scmdr-core`, in `k8scmdr-core` | The core itself; the reaper, to Postgres, NATS and Dex's gRPC API; the gateway, to Dex's issuer; and, to Postgres and NATS, sandboxes' namespaces, the namespaces in `spec.access.namespaced` and the VPN server. Dex's gRPC API has no authentication, so nothing else reaches it. |
+| `k8scmdr-core`, in `k8scmdr-core` | The core itself; the reaper, to Postgres, NATS and Dex's gRPC API; the gateway, to Dex's issuer; and, to Postgres and NATS, sandboxes' namespaces, the namespaces in `spec.access.namespaced` and `spec.coreClients`, and the VPN server. Dex's gRPC API has no authentication, so nothing else reaches it. |
 
 - The kubelet's probes and `kubectl port-forward` are not filtered, so
   k8scmdr itself, which reaches the core through port-forwards, needs no
@@ -263,7 +263,12 @@ k8scmdr's own NetworkPolicies admit only ingress it knows a caller for:
   webhook the API server calls, adds its own NetworkPolicy beside
   `k8scmdr-sandbox`.
 - An app outside a sandbox that holds a tenant's credentials reaches
-  Postgres and NATS only from a namespace listed in `spec.access.namespaced`.
+  Postgres and NATS only from a namespace listed in `spec.access.namespaced`
+  or `spec.coreClients`. `spec.coreClients` opens the network only and
+  grants no Kubernetes permissions. **Upgrading:** an app outside sandboxes
+  that uses a tenant from `k8scmdr tenant create` from any other namespace
+  loses its connection at the next `cluster up`; list its namespace in
+  `spec.coreClients` before then.
 - A sandbox deployed by an earlier k8scmdr gets its policy at its next `up`.
 - The registry has no policy. Nodes pull through its NodePort, so their
   connections come from node addresses, which the VPC CNI takes from the

@@ -191,8 +191,11 @@ the identity, and anyone holding it could drop that. It prevents mistakes,
 such as a `helm upgrade` against a platform release, not intent.
 
 - Its namespaces may reach the core's Postgres and NATS, so an app there
-  can use a tenant from `k8scmdr tenant create`. Pods in namespaces not
-  listed here cannot; see [The platform](clusters.md#the-platform).
+  can use a tenant from `k8scmdr tenant create`. An app deployed some other
+  way reaches them once its namespace is in the cluster's
+  `spec.coreClients`, which opens the network only, with no Kubernetes
+  permissions. List it there before the next `cluster up`. Pods in other
+  namespaces cannot; see [The platform](clusters.md#the-platform).
 - Removing an identity, or one of its namespaces, removes its RoleBindings
   at the next `cluster up`. The namespaces stay, with what is in them.
 - The file is written for the way this machine reaches the cluster now

@@ -32,8 +32,9 @@ const sandboxLabel = "k8scmdr.dev/sandbox"
 //     not filter;
 //   - the gateway, to Dex's issuer;
 //   - to Postgres and NATS, the namespaces whose apps hold tenant
-//     credentials (sandboxes' and spec.access.namespaced's) and the VPN,
-//     through which full peers reach Services.
+//     credentials (sandboxes', spec.access.namespaced's and
+//     spec.coreClients) and the VPN, through which full peers reach
+//     Services.
 func networkPolicy(c *v1alpha1.Cluster) *networkingv1.NetworkPolicy {
 	clients := []networkingv1.NetworkPolicyPeer{
 		{NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
@@ -41,7 +42,7 @@ func networkPolicy(c *v1alpha1.Cluster) *networkingv1.NetworkPolicy {
 		}}},
 		platform.FromVPN(),
 	}
-	var access []string
+	access := slices.Clone(c.Spec.CoreClients)
 	if c.Spec.Access != nil {
 		for _, id := range c.Spec.Access.Namespaced {
 			access = append(access, id.Namespaces...)

@@ -206,6 +206,19 @@ type ClusterSpec struct {
 	// +optional
 	Core map[string]ClusterCore `json:"core,omitempty"`
 
+	// CoreClients are namespaces outside sandboxes whose apps may reach the
+	// core's Postgres and NATS, such as an app using a tenant from `k8scmdr
+	// tenant create`. It opens the network only: it grants no Kubernetes
+	// permissions. Sandboxes' namespaces and spec.access.namespaced's need
+	// no entry.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:XValidation:rule="self.all(n, !n.startsWith('kube-') && !n.startsWith('k8scmdr-') && !(n in ['cert-manager', 'cnpg-system', 'external-secrets', 'envoy-gateway-system', 'portus-system']))",message="the platform's own namespaces (kube-*, k8scmdr-*, cert-manager, cnpg-system, external-secrets, envoy-gateway-system, portus-system) cannot be core clients"
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:items:MaxLength=63
+	CoreClients []string `json:"coreClients,omitempty"`
+
 	// Operators installs opt-in operators for projects that bring their own
 	// custom resources: CloudNativePG, external-secrets. Default: none.
 	// +optional
