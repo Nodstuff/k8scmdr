@@ -14,6 +14,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/Nodstuff/k8scmdr/internal/project"
 )
@@ -46,6 +47,22 @@ func (r Row) Phase() string {
 	default:
 		return "Ready"
 	}
+}
+
+// Names lists the sandboxes on the cluster k reaches.
+func Names(ctx context.Context, k kubernetes.Interface) ([]string, error) {
+	nss, err := k.CoreV1().Namespaces().List(ctx, metav1.ListOptions{LabelSelector: LabelSandbox})
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, ns := range nss.Items {
+		if IsSandbox(&ns) {
+			out = append(out, ns.Labels[LabelSandbox])
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // List returns every sandbox on the cluster.
