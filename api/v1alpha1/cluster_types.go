@@ -454,6 +454,9 @@ type PublicGateway struct {
 	// whose HTTPRoutes may claim it. A route there decides which paths are
 	// public; the app behind it decides who may use them.
 	// +kubebuilder:validation:MinItems=1
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, b.name == a.name))",message="each public hostname needs its own name"
 	Hostnames []PublicHostname `json:"hostnames"`
 
 	// SourceRanges, if set, are the only client CIDRs the load balancer
@@ -472,11 +475,30 @@ type PublicHostname struct {
 	// +kubebuilder:validation:MaxLength=63
 	Name string `json:"name"`
 
-	// Namespaces may attach HTTPRoutes for this name to the public Gateway.
+	// Namespaces may attach routes for this name to the public Gateway.
 	// No other namespace can.
 	// +kubebuilder:validation:MinItems=1
 	Namespaces []string `json:"namespaces"`
+
+	// TLS is where the client's TLS ends. Terminate: at the gateway, with
+	// the cluster's wildcard certificate, and HTTPRoutes attach.
+	// Passthrough: at the backend, which presents its own certificate and
+	// can ask for the client's; the gateway routes by SNI alone and never
+	// decrypts, and only TLSRoutes attach.
+	// +kubebuilder:validation:Enum=Terminate;Passthrough
+	// +kubebuilder:default=Terminate
+	// +optional
+	TLS PublicTLSMode `json:"tls,omitempty"`
 }
+
+// PublicTLSMode is where a public hostname's TLS ends.
+type PublicTLSMode string
+
+// The places a public hostname's TLS can end.
+const (
+	PublicTLSTerminate   PublicTLSMode = "Terminate"
+	PublicTLSPassthrough PublicTLSMode = "Passthrough"
+)
 
 // ClientCertificates is the HTTPS listener's check of client certificates.
 // It applies to every hostname on port 443, and is optional: a client

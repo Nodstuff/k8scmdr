@@ -529,18 +529,36 @@ spec:
                               type: string
                             namespaces:
                               description: |-
-                                Namespaces may attach HTTPRoutes for this name to the public Gateway.
+                                Namespaces may attach routes for this name to the public Gateway.
                                 No other namespace can.
                               items:
                                 type: string
                               minItems: 1
                               type: array
+                            tls:
+                              default: Terminate
+                              description: |-
+                                TLS is where the client's TLS ends. Terminate: at the gateway, with
+                                the cluster's wildcard certificate, and HTTPRoutes attach.
+                                Passthrough: at the backend, which presents its own certificate and
+                                can ask for the client's; the gateway routes by SNI alone and never
+                                decrypts, and only TLSRoutes attach.
+                              enum:
+                              - Terminate
+                              - Passthrough
+                              type: string
                           required:
                           - name
                           - namespaces
                           type: object
                         minItems: 1
                         type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                        x-kubernetes-validations:
+                        - message: each public hostname needs its own name
+                          rule: self.all(a, self.exists_one(b, b.name == a.name))
                       sourceRanges:
                         description: |-
                           SourceRanges, if set, are the only client CIDRs the load balancer

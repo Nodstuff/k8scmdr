@@ -562,12 +562,21 @@
                         "type": "string"
                       },
                       "namespaces": {
-                        "description": "Namespaces may attach HTTPRoutes for this name to the public Gateway.\nNo other namespace can.",
+                        "description": "Namespaces may attach routes for this name to the public Gateway.\nNo other namespace can.",
                         "items": {
                           "type": "string"
                         },
                         "minItems": 1,
                         "type": "array"
+                      },
+                      "tls": {
+                        "default": "Terminate",
+                        "description": "TLS is where the client's TLS ends. Terminate: at the gateway, with\nthe cluster's wildcard certificate, and HTTPRoutes attach.\nPassthrough: at the backend, which presents its own certificate and\ncan ask for the client's; the gateway routes by SNI alone and never\ndecrypts, and only TLSRoutes attach.",
+                        "enum": [
+                          "Terminate",
+                          "Passthrough"
+                        ],
+                        "type": "string"
                       }
                     },
                     "required": [
@@ -577,7 +586,17 @@
                     "type": "object"
                   },
                   "minItems": 1,
-                  "type": "array"
+                  "type": "array",
+                  "x-kubernetes-list-map-keys": [
+                    "name"
+                  ],
+                  "x-kubernetes-list-type": "map",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "each public hostname needs its own name",
+                      "rule": "self.all(a, self.exists_one(b, b.name == a.name))"
+                    }
+                  ]
                 },
                 "sourceRanges": {
                   "description": "SourceRanges, if set, are the only client CIDRs the load balancer\naccepts. Empty: anyone.",

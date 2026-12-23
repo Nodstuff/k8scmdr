@@ -325,7 +325,7 @@ func (g GatewayOptions) publicValues() map[string]any {
 	}
 	hosts := make([]any, 0, len(p.Hostnames))
 	for _, h := range p.Hostnames {
-		hosts = append(hosts, map[string]any{"name": h.Name, "namespaces": h.Namespaces})
+		hosts = append(hosts, map[string]any{"name": h.Name, "namespaces": h.Namespaces, "passthrough": h.TLS == v1alpha1.PublicTLSPassthrough})
 	}
 	ranges := p.SourceRanges
 	if ranges == nil {

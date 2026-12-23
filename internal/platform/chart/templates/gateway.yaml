@@ -137,7 +137,8 @@ spec:
 ---
 # spec.gateway.public: the only way in from the internet. One listener per
 # public name, each taking routes from its own namespaces only, so nothing
-# on "sandboxes" can be reached through it.
+# on "sandboxes" can be reached through it. A passthrough name's listener
+# takes TLSRoutes only: its backend, not this Gateway, ends the TLS.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -152,6 +153,17 @@ spec:
   {{- end }}
   listeners:
     {{- range .hostnames }}
+    {{- if .passthrough }}
+    - name: {{ printf "tls-%s" .name | quote }}
+      protocol: TLS
+      port: 443
+      hostname: {{ printf "%s.%s" .name $domain | quote }}
+      tls:
+        mode: Passthrough
+      allowedRoutes:
+        kinds:
+          - { group: gateway.networking.k8s.io, kind: TLSRoute }
+    {{- else }}
     - name: {{ printf "https-%s" .name | quote }}
       protocol: HTTPS
       port: 443
@@ -161,6 +173,7 @@ spec:
         certificateRefs:
           - name: wildcard-tls
       allowedRoutes:
+    {{- end }}
         namespaces:
           from: Selector
           selector:
@@ -171,7 +184,8 @@ spec:
     {{- end }}
 ---
 # The public Gateway's own data plane, behind an internet-facing NLB. TCP
-# only: TLS ends at the data plane, with the cluster's wildcard certificate.
+# only: TLS ends at the data plane, with the cluster's wildcard certificate,
+# or for a passthrough name at its backend.
 apiVersion: v1
 kind: Service
 metadata:

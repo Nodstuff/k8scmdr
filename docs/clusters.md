@@ -615,16 +615,26 @@ spec:
       hostnames:
         - name: shop                 # shop.<cluster>.<zone>
           namespaces: [shop]
+        - name: peers                # optional: TLS ends at the app, not the gateway
+          namespaces: [hub]
+          tls: Passthrough
       sourceRanges: []               # optional: only these client CIDRs (up to 64)
 ```
 
 - **A second Gateway, `public` in `k8scmdr-system`,** gets its own Portus
-  data plane behind an internet-facing NLB. Only HTTPRoutes attached to it
+  data plane behind an internet-facing NLB. Only routes attached to it
   (`parentRefs: [{name: public, namespace: k8scmdr-system}]`) are reachable
   from outside. Routes on `sandboxes` stay private, even for the same
   hostname, so you choose path by path what is public.
 - **Each hostname has its own listener,** which takes routes only from the
-  namespaces listed for it.
+  namespaces listed for it. Names are unique.
+- **`tls: Passthrough`** hands the connection to the app still encrypted, for
+  an app that presents its own certificate or checks client certificates
+  itself. The listener is `tls-<name>`, a TLS listener on 443 that takes only
+  TLSRoutes and picks the route by SNI alone; it never decrypts. Without it
+  (`Terminate`, the default) the listener is `https-<name>`, ends TLS with
+  the cluster's wildcard certificate and takes HTTPRoutes. Both share the
+  one NLB and its `sourceRanges`.
 - **k8scmdr adds a CNAME** for each name in the cluster's public zone,
   pointing at the NLB, and removes the ones it made when a name is dropped or
   the cluster goes down. It lists them in `status.publicRecords`. VPN users and

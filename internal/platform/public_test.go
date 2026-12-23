@@ -36,6 +36,7 @@ func TestPublicGatewayInTheChart(t *testing.T) {
 	c := publicCluster(
 		v1alpha1.PublicHostname{Name: "shop", Namespaces: []string{"shop"}},
 		v1alpha1.PublicHostname{Name: "login", Namespaces: []string{"portus-system"}},
+		v1alpha1.PublicHostname{Name: "peers", Namespaces: []string{"hub"}, TLS: v1alpha1.PublicTLSPassthrough},
 	)
 	g := GatewayFor(c, v1alpha1.GatewayPortus)
 	g.Tags = "owner=me"
@@ -55,6 +56,34 @@ func TestPublicGatewayInTheChart(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
+	}
+	// A passthrough name gets a TLS listener that takes only TLSRoutes and
+	// holds no certificate; the other names keep HTTPS with the wildcard.
+	peers := `    - name: "tls-peers"
+      protocol: TLS
+      port: 443
+      hostname: "peers.dev.sbx.example.com"
+      tls:
+        mode: Passthrough
+      allowedRoutes:
+        kinds:
+          - { group: gateway.networking.k8s.io, kind: TLSRoute }
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: ["hub"]
+`
+	if !strings.Contains(out, peers) {
+		t.Errorf("missing the passthrough listener:\n%s\nin:\n%s", peers, out)
+	}
+	if strings.Contains(out, `"https-peers"`) {
+		t.Error("a passthrough name also got an HTTPS listener")
+	}
+	if n := strings.Count(out, "mode: Terminate"); n != 3 {
+		t.Errorf("%d Terminate listeners, want 3 (sandboxes https, shop, login)", n)
 	}
 	// A public listener must never take routes from every namespace: the
 	// sandboxes Gateway's two listeners are the only "from: All".

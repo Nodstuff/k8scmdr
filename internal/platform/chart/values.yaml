@@ -20,7 +20,8 @@ gateway:
   # to TLS backends; Portus only.
   backendClientCertificate: false
   # spec.gateway.public: the Gateway "public" and its internet-facing NLB,
-  # with a listener per hostname ({name, namespaces}). Portus with TLS only.
+  # with a listener per hostname ({name, namespaces, passthrough}). Portus
+  # with TLS only.
   public:
     enabled: false
     hostnames: []
